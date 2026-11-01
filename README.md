@@ -706,7 +706,7 @@ az group delete -n rg-fastapi-postgres-ai --yes --no-wait   # removes everything
 
 ## Unit Tests
 
-Unit tests use **pytest** and live in [tests/](tests/). They cover the async engine connection-pool configuration (`DB_*` env vars, `pool_pre_ping`, recycle, echo) and the AI Summary endpoint's OpenRouter retry/backoff and error-detail behavior.
+Unit tests use **pytest** and live in [tests/](tests/). They cover the async engine connection-pool configuration (`DB_*` env vars, `pool_pre_ping`, recycle, echo), the AI Summary endpoint's OpenRouter retry/backoff and error-detail behavior, `llmbase.py` singleton/cache behavior (`tests/test_llmbase.py`), and the `data_analysis` pipeline (`tests/test_data_analysis.py`: `clean_data`, `aggregate_for_charting`, `detect_anomalies`, `build_deterministic_chart`, report nodes, helper functions). All new changes are covered.
 
 ```bash
 pip install -r requirements-dev.txt
@@ -956,6 +956,8 @@ The [frontend/](frontend/) directory contains a React 19 + Vite 8 application wi
 - **Axios** — HTTP client for API calls
 - **Chart.js** — Pie and bar charts for dashboard visualizations
 - **Leaflet** — Interactive maps with device markers, tooltips, popups, and live stream modal
+- **Sidebar** — Active sidebar link highlighting (`Sidebar.css` + `Sidebar.jsx`) and `Data Analysis` navigation item
+- **Playwright E2E** — `frontend/tests/data-analysis.spec.js` (upload, disabled buttons, error messages, sidebar nav) + existing `login.spec.js`; `npm run test:e2e` runs offline with `page.route` mocks
 
 ### Axios Configuration
 
