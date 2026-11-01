@@ -52,51 +52,60 @@ class ApiIOMiddleware:
 
         t0 = time.perf_counter()
 
-        # --- read full request body --------------------------------
+        # --- request: TEE the receive channel, never replay it -------
+        # The downstream app must see exactly the message sequence the server
+        # produced.  Reading the body up-front and re-yielding a synthetic
+        # {"type": "http.request"} on every call breaks any response that
+        # waits for http.disconnect while streaming (Starlette's FileResponse
+        # does exactly that): it received http.request, raised
+        # "Unexpected message received: http.request" and aborted the body —
+        # headers were sent, 0 bytes followed, so the browser got a blank page.
+        # A passthrough copy keeps the original http.disconnect semantics.
         raw_req = b""
-        while True:
-            msg = await receive()
-            raw_req += msg.get("body", b"")
-            if not msg.get("more_body", False):
-                break
 
-        req_ct = scope.get("headers", [])
+        async def observing_receive():
+            nonlocal raw_req
+            msg = await receive()
+            if msg.get("type") == "http.request":
+                raw_req += msg.get("body", b"")
+            return msg
+
         req_ct_val = ""
-        for k, v in req_ct:
+        for k, v in scope.get("headers", []):
             if k == b"content-type":
                 req_ct_val = v.decode("utf-8", errors="replace")
                 break
 
-        if _is_textual(req_ct_val):
-            req_log = raw_req.decode("utf-8", errors="replace")
-        else:
-            req_log = f"<{len(raw_req)} bytes binary>"
-
-        # Re-yield request body so the downstream app can read it
-        async def receive_body():
-            return {"type": "http.request", "body": raw_req, "more_body": False}
-
         # --- wrap send() to capture response headers + body ----------
+        # Only textual bodies are retained; binary bodies (JS/CSS bundles,
+        # uploads) are counted but dropped so big files aren't buffered twice.
         resp_status = 200
         resp_headers_raw: list[tuple[bytes, bytes]] = []
         resp_body = b""
+        resp_size = 0
+        resp_is_text = False
 
         original_send = send
 
         async def logging_send(message):
-            nonlocal resp_status, resp_headers_raw, resp_body
+            nonlocal resp_status, resp_headers_raw, resp_body, resp_size, resp_is_text
             if message["type"] == "http.response.start":
                 resp_status = message["status"]
                 resp_headers_raw = message.get("headers", [])
+                ct = next((v for k, v in resp_headers_raw if k == b"content-type"), b"")
+                resp_is_text = _is_textual(ct.decode("utf-8", errors="replace").lower())
                 await original_send(message)
             elif message["type"] == "http.response.body":
-                resp_body += message.get("body", b"")
+                chunk = message.get("body", b"")
+                resp_size += len(chunk)
+                if resp_is_text:
+                    resp_body += chunk
                 await original_send(message)
             else:
                 await original_send(message)
 
         # --- call downstream app (headers are NEVER touched) ---------
-        await self.app(scope, receive_body, logging_send)
+        await self.app(scope, observing_receive, logging_send)
 
         # --- log ----------------------------------------------------
         resp_ct = b""
@@ -109,10 +118,15 @@ class ApiIOMiddleware:
         if self.skip_html and "text/html" in resp_ct_str:
             return
 
-        if _is_textual(resp_ct_str):
+        if _is_textual(req_ct_val):
+            req_log = raw_req.decode("utf-8", errors="replace")
+        else:
+            req_log = f"<{len(raw_req)} bytes binary>"
+
+        if resp_is_text:
             resp_log = resp_body.decode("utf-8", errors="replace")
         else:
-            resp_log = f"<{len(resp_body)} bytes binary>"
+            resp_log = f"<{resp_size} bytes binary>"
 
         dt_ms = int((time.perf_counter() - t0) * 1000)
         logger.info(

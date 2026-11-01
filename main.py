@@ -102,7 +102,7 @@ app.include_router(role.router, prefix='/roles', tags=['Roles'], dependencies=[D
 app.include_router(event.router, prefix='/events', tags=['Events'])
 app.include_router(ai_summary.router, prefix='/ai', tags=['AI'], dependencies=[Depends(get_current_user)])
 app.include_router(ai_search.router, prefix='/ai', tags=['AI'])
-app.include_router(data_analysis.router, prefix='/ai', tags=['AI'])
+app.include_router(data_analysis.router, prefix='/ai', tags=['AI'], dependencies=[Depends(get_current_user)])
 app.include_router(traffic.router, prefix='/ai/traffic', tags=['AI'], dependencies=[Depends(get_current_user)])
 app.include_router(news.router, prefix='/news', tags=['News'])
 
