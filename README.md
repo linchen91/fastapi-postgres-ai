@@ -124,7 +124,7 @@ Backend endpoint: `GET /news` (no auth required).
 
 ### CI
 
-[![GitLab CI status](https://gitlab.com/linchen911/fastapi-postgres-ai/badges/main/pipeline.svg)](https://gitlab.com/linchen911/fastapi-postgres-ai/-/pipelines)
+[![GitLab CI status](./GitLab_Pipelines.png)](https://gitlab.com/linchen911/fastapi-postgres-ai/-/pipelines)
 [![Bitbucket Pipelines](./Bitbucket_Pipelines.png)](https://bitbucket.org/linchen91/fastapi-postgres-ai/pipelines)
 
 ## Project Structure
