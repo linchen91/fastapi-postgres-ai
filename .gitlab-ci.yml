@@ -33,7 +33,12 @@ workflow:
 
 test:terraform:
   stage: test
-  image: hashicorp/terraform:1.9.5
+  image:
+    name: hashicorp/terraform:1.9.5
+    # The image's ENTRYPOINT is /bin/terraform: without clearing it the job's
+    # `sh -ec` script is passed as *arguments* to terraform (job dies with
+    # "unknown command"). Force a plain shell — the same fix as test:helm.
+    entrypoint: [""]
   interruptible: true
   before_script:
     - apk add --no-cache bash # image is Alpine; the test script is a bash script
@@ -46,7 +51,11 @@ test:terraform:
 
 test:helm:
   stage: test
-  image: alpine/helm:3.16.4
+  image:
+    name: alpine/helm:3.16.4
+    # ENTRYPOINT is ["helm"] — clear it so the script runs under sh, not helm
+    # (`Error: unknown command "sh" for "helm"` otherwise).
+    entrypoint: [""]
   interruptible: true
   script:
     - ./scripts/test-helm.sh
