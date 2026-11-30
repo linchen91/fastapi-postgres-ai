@@ -40,8 +40,9 @@ test:terraform:
     # "unknown command"). Force a plain shell — the same fix as test:helm.
     entrypoint: [""]
   interruptible: true
-  before_script:
-    - apk add --no-cache bash # image is Alpine; the test script is a bash script
+  # No bash needed: the runner executes job scripts with `sh -ec`, and
+  # scripts/test-terraform.sh is a POSIX `#!/bin/sh` script (verified: the
+  # job passes in this image, which ships no bash at all).
   cache:
     key: terraform-providers
     paths:
@@ -78,8 +79,15 @@ test:e2e:
   cache:
     key: npm
     paths:
-      - /root/.npm
+      # Relative to the project directory — the runner rejects absolute paths
+      # ("artifact path is not a subpath of project directory"), which left
+      # the /root/.npm cache permanently empty.
+      - .npm/
   script:
+    # Redirect npm's default cache (/root/.npm, outside the project) into the
+    # cached directory above. Set in script (not variables:) so the shell
+    # expands $CI_PROJECT_DIR regardless of the variables:expand default.
+    - export npm_config_cache="$CI_PROJECT_DIR/.npm"
     - cd frontend
     - npm ci
     - npm run test:e2e
@@ -96,11 +104,13 @@ build:image:
   stage: build
   image: docker:27.5-cli
   services:
-    - name: docker:27.5-dind
-      alias: docker
+    # GitLab's documented docker-in-docker recipe (no alias: the runner
+    # derives `docker` from the image name — an explicit alias only triggers
+    # "alias is already in use by another service").
+    - docker:27.5-dind
   variables:
-    # GitLab's documented docker-in-docker recipe: plain-TCP dockerd in the
-    # service container, TLS off so no /certs volume is needed.
+    # Plain-TCP dockerd in the service container, TLS off so no /certs
+    # volume is needed.
     DOCKER_HOST: tcp://docker:2375
     DOCKER_TLS_CERTDIR: ""
   script:
