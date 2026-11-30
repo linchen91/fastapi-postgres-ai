@@ -1,0 +1,121 @@
+# GitLab CI/CD — mirror of bitbucket-pipelines.yml: the four offline test jobs
+# run on every push, and a push to `main` continues with build & push to ACR ->
+# deploy to Container Apps -> live smoke verify. Every Azure step calls
+# scripts/deploy-azure.sh, so CI and local runs execute identical commands
+# (one entrypoint, like the Bitbucket pipeline).
+#
+# One-time setup — Settings -> CI/CD -> Variables (details in AZURE_RUNBOOK.md):
+#   ACR_LOGIN_SERVER, ACR_USERNAME, ACR_PASSWORD   (mark ACR_PASSWORD masked)
+#   AZ_RESOURCE_GROUP, CA_NAME
+#   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET  (mark the secret masked)
+#   AZURE_SUBSCRIPTION_ID
+# Nothing else is needed: the image tag comes from $CI_COMMIT_SHA, and the
+# deploy job authenticates as the same service principal Bitbucket Pipelines
+# uses (sp-fastapi-postgres-ai-ci).
+
+stages:
+  - test
+  - build
+  - deploy
+  - verify
+
+# One pipeline per push: when a branch has an open merge request, GitLab would
+# otherwise run both a branch pipeline and an MR pipeline for the same commit.
+# Deploy rules key off $CI_COMMIT_BRANCH (only set in branch pipelines), so a
+# merge into `main` still deploys.
+workflow:
+  rules:
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - when: always
+
+# ---------- tests: offline, never touch Azure ----------
+
+test:terraform:
+  stage: test
+  image: hashicorp/terraform:1.9.5
+  interruptible: true
+  before_script:
+    - apk add --no-cache bash # image is Alpine; the test script is a bash script
+  cache:
+    key: terraform-providers
+    paths:
+      - terraform/.terraform
+  script:
+    - ./scripts/test-terraform.sh
+
+test:helm:
+  stage: test
+  image: alpine/helm:3.16.4
+  interruptible: true
+  script:
+    - ./scripts/test-helm.sh
+
+test:ansible:
+  stage: test
+  image: python:3.12-slim
+  interruptible: true
+  before_script:
+    - pip install --quiet ansible-core ansible-lint
+  script:
+    - ./scripts/test-ansible.sh
+
+test:e2e:
+  stage: test
+  # Image version must match @playwright/test in frontend/package.json (1.63.0)
+  # so the preinstalled Chromium matches the npm package.
+  image: mcr.microsoft.com/playwright:v1.63.0-noble
+  interruptible: true
+  cache:
+    key: npm
+    paths:
+      - /root/.npm
+  script:
+    - cd frontend
+    - npm ci
+    - npm run test:e2e
+  artifacts:
+    when: always
+    paths:
+      - frontend/test-results/
+      - frontend/playwright-report/
+    expire_in: 1 week
+
+# ---------- deploy to Azure (main only, after the tests pass) ----------
+
+build:image:
+  stage: build
+  image: docker:27.5-cli
+  services:
+    - name: docker:27.5-dind
+      alias: docker
+  variables:
+    # GitLab's documented docker-in-docker recipe: plain-TCP dockerd in the
+    # service container, TLS off so no /certs volume is needed.
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+  script:
+    - ./scripts/deploy-azure.sh build
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+deploy:azure:
+  stage: deploy
+  image: mcr.microsoft.com/azure-cli:2.79.0
+  environment:
+    name: production
+    url: https://ca-fastapi-ai.jollywave-3dee1d3c.germanywestcentral.azurecontainerapps.io
+  script:
+    - ./scripts/deploy-azure.sh update
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+verify:azure:
+  stage: verify
+  image: alpine:3.22
+  before_script:
+    - apk add --no-cache curl # scripts/test-azure.sh only needs curl
+  script:
+    - ./scripts/deploy-azure.sh verify
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'

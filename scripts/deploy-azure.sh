@@ -1,7 +1,7 @@
 #!/bin/sh
 # Canonical Azure Container Apps deployment entrypoint — the same script runs
-# locally and in Bitbucket Pipelines (mirrors scripts/test-*.sh: one entrypoint
-# for both environments).
+# locally and in CI (Bitbucket Pipelines and GitLab CI; mirrors scripts/test-*.sh:
+# one entrypoint for all environments).
 #
 # Usage:  ./scripts/deploy-azure.sh [build|update|verify|all]
 #
@@ -12,15 +12,16 @@
 #
 # Env (defaults are loaded from ~/.config/fastapi-postgres-ai/azure.env when present):
 #   ACR_LOGIN_SERVER   default acrfastapiai001.azurecr.io
-#   ACR_USERNAME / ACR_PASSWORD     ACR push credentials — REQUIRED in Bitbucket
-#                                   Pipelines (the build fails fast without them);
+#   ACR_USERNAME / ACR_PASSWORD     ACR push credentials — REQUIRED in CI
+#                                   (the build fails fast without them);
 #                                   locally optional: reuses an existing
 #                                   `docker login` when unset — e.g. after
 #                                   `az acr login --name $ACR_NAME`
 #   AZ_RESOURCE_GROUP  default rg-fastapi-postgres-ai
 #   CA_NAME            default ca-fastapi-ai
 #   IMAGE_NAME         default fastapi-postgres-ai
-#   TAG                default: $BITBUCKET_COMMIT[:7] in CI, else git short SHA
+#   TAG                default: $BITBUCKET_COMMIT[:7] / $CI_COMMIT_SHA[:7] in CI,
+#                      else git short SHA
 #   AZURE_TENANT_ID + AZURE_CLIENT_ID + AZURE_CLIENT_SECRET
 #                                  when all three are set, `update` logs in as that
 #                                  service principal (CI); otherwise an already
@@ -99,14 +100,15 @@ image_ref() {
 resolve_tag() {
     if [ -n "${TAG:-}" ]; then
         printf '%s' "$TAG"
-    elif [ -n "${BITBUCKET_COMMIT:-}" ]; then
+    elif [ -n "${BITBUCKET_COMMIT:-}" ] || [ -n "${CI_COMMIT_SHA:-}" ]; then
         # Checked before git: every CI step must derive the same tag, and some
-        # step images (docker:xx-cli) ship no git at all.
-        printf '%s' "$BITBUCKET_COMMIT" | cut -c1-7
+        # step images (docker:xx-cli) ship no git at all. $CI_COMMIT_SHA is
+        # GitLab's commit SHA (set on every job); Bitbucket uses BITBUCKET_COMMIT.
+        printf '%s' "${BITBUCKET_COMMIT:-$CI_COMMIT_SHA}" | cut -c1-7
     elif command -v git >/dev/null 2>&1 && git rev-parse --short HEAD >/dev/null 2>&1; then
         git rev-parse --short HEAD
     else
-        die "cannot derive an image tag (no git, no BITBUCKET_COMMIT) — set TAG=..."
+        die "cannot derive an image tag (no git, no CI commit SHA) — set TAG=..."
     fi
 }
 
@@ -119,10 +121,10 @@ build() {
     if [ -n "$ACR_USERNAME" ] && [ -n "$ACR_PASSWORD" ]; then
         printf '%s' "$ACR_PASSWORD" | run docker login "$ACR_LOGIN_SERVER" \
             --username "$ACR_USERNAME" --password-stdin
-    elif [ -n "${BITBUCKET_BUILD_NUMBER:-}" ]; then
+    elif [ -n "${BITBUCKET_BUILD_NUMBER:-}" ] || [ -n "${GITLAB_CI:-}" ]; then
         # A fresh CI step has no docker credentials, so a missing variable only
         # surfaces after the full build as an opaque UNAUTHORIZED from the push.
-        die "ACR_USERNAME/ACR_PASSWORD not set as Bitbucket repository variables (push would fail with UNAUTHORIZED)"
+        die "ACR_USERNAME/ACR_PASSWORD not set as CI variables (push would fail with UNAUTHORIZED)"
     else
         echo "ACR_USERNAME/ACR_PASSWORD not set — reusing existing docker credentials"
     fi

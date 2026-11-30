@@ -122,8 +122,9 @@ The [News](frontend/src/pages/News.jsx) page displays real-time traffic messages
 
 Backend endpoint: `GET /news` (no auth required).
 
-### Bitbucket Pipelines
+### CI
 
+[![GitLab CI status](https://gitlab.com/linchen911/fastapi-postgres-ai/badges/main/pipeline.svg)](https://gitlab.com/linchen911/fastapi-postgres-ai/-/pipelines)
 [![Bitbucket Pipelines](./Bitbucket_Pipelines.png)](https://bitbucket.org/linchen91/fastapi-postgres-ai/pipelines)
 
 ## Project Structure
@@ -213,6 +214,7 @@ Backend endpoint: `GET /news` (no auth required).
 │   ├── conftest.py        # sys.path bootstrap for test imports
 │   ├── test_ai_summary.py # OpenRouter retry/backoff + error detail tests
 │   └── test_database_pool.py  # connection pool config tests
+├── .gitlab-ci.yml         # GitLab CI/CD (tests on every push; Azure deploy on main)
 ├── bitbucket-pipelines.yml # Bitbucket Pipelines CI (tests on every push; Azure deploy on main)
 ├── logs/                  # Auto-created log directory (YYYY-MM-DD.log files)
 ├── static/                # Built frontend (auto-created by Docker or manual build)
@@ -410,7 +412,7 @@ terraform -chdir=terraform import helm_release.app fastapi-postgres/fastapi-post
 
 Runs `terraform fmt -check`, `init -backend=false`, `validate`, and native `terraform test` plan assertions ([terraform/tests/plan.tftest.hcl](terraform/tests/plan.tftest.hcl)). Tests are fully offline — a dummy kubeconfig is generated automatically; **no cluster, credentials, or real secrets are required**.
 
-**CI:** [bitbucket-pipelines.yml](bitbucket-pipelines.yml) runs the same script in `hashicorp/terraform:1.9.5` on every push to this repository (Bitbucket workspace `linchen91`). Locally and in CI the entrypoint is identical: `./scripts/test-terraform.sh`.
+**CI:** [.gitlab-ci.yml](.gitlab-ci.yml) and [bitbucket-pipelines.yml](bitbucket-pipelines.yml) run the same script in `hashicorp/terraform:1.9.5` on every push to this repository (GitLab project `linchen911/fastapi-postgres-ai`, Bitbucket workspace `linchen91`). Locally and in CI the entrypoint is identical: `./scripts/test-terraform.sh`.
 
 ### Helm Tests
 
@@ -428,6 +430,7 @@ Repository remotes:
 |--------|-----|
 | `origin` | `https://github.com/linchen91/fastapi-postgres-ai.git` |
 | `bitbucket` | `https://bitbucket.org/linchen91/fastapi-postgres-ai.git` (triggers Pipelines on push) |
+| `gitlab` | `git@gitlab.com:linchen911/fastapi-postgres-ai.git` (triggers GitLab CI on push) |
 
 ### Ansible Deployment
 
@@ -482,7 +485,7 @@ Run from inside `ansible/` so [ansible/ansible.cfg](ansible/ansible.cfg) resolve
 
 Runs `ansible-lint`, a syntax-check of [ansible/playbooks/deploy.yml](ansible/playbooks/deploy.yml), `ansible-inventory --list` validation, and the offline assertion playbook [ansible/playbooks/test_config.yml](ansible/playbooks/test_config.yml) (asserts the k8s/app role contract: `terraform apply` + `TF_VAR_*` + `kubectl rollout`, no docker compose — the analogue of the Terraform plan assertions). Tests are fully offline — **no hosts, SSH, cluster, credentials, or real secrets are required**.
 
-**CI:** [bitbucket-pipelines.yml](bitbucket-pipelines.yml) runs `./scripts/test-terraform.sh` (in `hashicorp/terraform:1.9.5`), `./scripts/test-helm.sh` (in `alpine/helm:3.16.4`), `./scripts/test-ansible.sh` (in `python:3.12-slim` after `pip install ansible-core ansible-lint`), and the Playwright e2e suite (in `mcr.microsoft.com/playwright:v1.63.0-noble`) on every push. Locally and in CI the entrypoints are identical. Pushes to `main` continue with the Azure deploy steps described under [Azure Deployment](#azure-deployment).
+**CI:** [.gitlab-ci.yml](.gitlab-ci.yml) and [bitbucket-pipelines.yml](bitbucket-pipelines.yml) run `./scripts/test-terraform.sh` (in `hashicorp/terraform:1.9.5`), `./scripts/test-helm.sh` (in `alpine/helm:3.16.4`), `./scripts/test-ansible.sh` (in `python:3.12-slim` after `pip install ansible-core ansible-lint`), and the Playwright e2e suite (in `mcr.microsoft.com/playwright:v1.63.0-noble`) on every push. Locally and in CI the entrypoints are identical. Pushes to `main` continue with the Azure deploy steps described under [Azure Deployment](#azure-deployment).
 
 ## Azure Deployment
 
@@ -491,8 +494,11 @@ provisioned with the `az` CLI — it is a *separate path* from the Kubernetes to
 (`terraform/`, `helm/`, `k8s/`, `ansible/` still target minikube). Operational details live in
 [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md).
 
-Deploys happen in two ways: manually with `./scripts/deploy-azure.sh`, or from **Bitbucket Pipelines**
-(tests on every push, deploy on `main`) — see [Deploy via Bitbucket Pipelines](#deploy-via-bitbucket-pipelines).
+Deploys happen in two ways: manually with `./scripts/deploy-azure.sh`, or from CI — **GitLab CI**
+([.gitlab-ci.yml](.gitlab-ci.yml)) or **Bitbucket Pipelines**
+([bitbucket-pipelines.yml](bitbucket-pipelines.yml)), both testing on every push and deploying on `main` —
+see [Deploy via GitLab CI](#deploy-via-gitlab-ci) and
+[Deploy via Bitbucket Pipelines](#deploy-via-bitbucket-pipelines).
 
 | | |
 |---|---|
@@ -650,15 +656,43 @@ Notes: the build step exports `DOCKER_BUILDKIT=0` because Bitbucket's docker ser
 syntax. Docker builds count as **2× build minutes** on Bitbucket's free tier, and the smoke test at the
 end of a deploy fails the pipeline if the app does not answer — that is deliberate for a deploy, which is
 why it stays out of the `default` (test-only) pipeline. Full detail in
-[AZURE_RUNBOOK.md](AZURE_RUNBOOK.md#cicd-bitbucket-pipelines).
+[AZURE_RUNBOOK.md](AZURE_RUNBOOK.md#cicd).
+
+### Deploy via GitLab CI
+
+[.gitlab-ci.yml](.gitlab-ci.yml) runs the same thing on GitLab.com (remote
+`git@gitlab.com:linchen911/fastapi-postgres-ai.git`): the four test jobs on **every push**, and on
+**`main`** the same three deploy steps — each calling [scripts/deploy-azure.sh](scripts/deploy-azure.sh),
+so CI and local runs execute identical commands:
+
+| Job | Stage | Image | Script action |
+|---|---|---|---|
+| `build:image` | build | `docker:27.5-cli` + `docker:27.5-dind` service | `./scripts/deploy-azure.sh build` |
+| `deploy:azure` | deploy | `mcr.microsoft.com/azure-cli:2.79.0` | `./scripts/deploy-azure.sh update` |
+| `verify:azure` | verify | `alpine:3.22` | `./scripts/deploy-azure.sh verify` |
+
+The `test` stage gates the deploy — a red test job stops the pipeline before anything reaches Azure. The
+image tag is the first 7 chars of `$CI_COMMIT_SHA`, resolved by the same script (no Bitbucket variable
+involved).
+
+Setup is one-time: add the same values as **CI/CD variables** (Settings → CI/CD → Variables), marking
+`ACR_PASSWORD` and `AZURE_CLIENT_SECRET` as **Masked** — the value table is in
+[AZURE_RUNBOOK.md](AZURE_RUNBOOK.md#gitlab-ci-gitlabciyml). Unlike Bitbucket, no docker override is
+needed: the dind service is privileged, so buildx works as-is.
+
+`deploy:azure` is bound to the GitLab **environment `production`** (Operate → Environments), so every
+deploy is tracked there. To redeploy without a code change: **Run pipeline → `main`**, or run
+`./scripts/deploy-azure.sh all` locally.
 
 ### Verify the deployment
 
 Two suites hit the live site. Neither runs on an ordinary push: [bitbucket-pipelines.yml](bitbucket-pipelines.yml)
-keeps its `default` pipeline offline-only, because the app scales to zero and the Free Trial subscription is
-paused once its credit runs out, so a live check must not gate pull requests. The HTTP smoke suite *does* run
-automatically as the last step of an Azure deploy (`main` push or the manual `deploy-azure` pipeline), where a
-live check is exactly the point — with `AZURE_SMOKE_RETRIES=20` to ride out the cold start.
+and [.gitlab-ci.yml](.gitlab-ci.yml) both keep their test jobs offline-only, because the app scales to zero
+and the Free Trial subscription is paused once its credit runs out, so a live check must not gate pull
+requests. The HTTP smoke suite *does* run
+automatically as the last step of an Azure deploy (`main` push on either pipeline, or the manual
+`deploy-azure` pipeline on Bitbucket), where a live check is exactly the point — with
+`AZURE_SMOKE_RETRIES=20` to ride out the cold start.
 
 ```bash
 ./scripts/test-azure.sh              # HTTP smoke: SPA, assets, config, /docs + /redoc, /news, auth
@@ -737,7 +771,7 @@ for cold starts — and is started with `npm run test:azure`. The default config
 file, so `npm run test:e2e` (and CI) never touches Azure. See
 [Verify the deployment](#verify-the-deployment).
 
-**CI:** [bitbucket-pipelines.yml](bitbucket-pipelines.yml) runs `npm ci && npm run test:e2e` in `mcr.microsoft.com/playwright:v1.63.0-noble`. The image version must match `@playwright/test` in [frontend/package.json](frontend/package.json) — bump both together or Chromium lookups fail. On failure, `frontend/test-results/` and `frontend/playwright-report/` are uploaded as build artifacts (both gitignored).
+**CI:** [.gitlab-ci.yml](.gitlab-ci.yml) and [bitbucket-pipelines.yml](bitbucket-pipelines.yml) run `npm ci && npm run test:e2e` in `mcr.microsoft.com/playwright:v1.63.0-noble`. The image version must match `@playwright/test` in [frontend/package.json](frontend/package.json) — bump both together or Chromium lookups fail. On failure, `frontend/test-results/` and `frontend/playwright-report/` are uploaded as build artifacts (both gitignored).
 
 ## CORS
 

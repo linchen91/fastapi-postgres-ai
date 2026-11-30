@@ -106,11 +106,76 @@ az containerapp replica list -g $AZ_RESOURCE_GROUP -n $CA_NAME -o table
 az postgres flexible-server show -g $AZ_RESOURCE_GROUP -n $PG_SERVER --query state -o tsv
 ```
 
-## CI/CD (Bitbucket Pipelines)
+## CI/CD
 
-[bitbucket-pipelines.yml](bitbucket-pipelines.yml) runs the same deploy as
-[Redeploy](#redeploy-code-changes), through the single entrypoint
-[scripts/deploy-azure.sh](scripts/deploy-azure.sh) — identical commands locally and in CI.
+Both pipelines run the same deploy as [Redeploy](#redeploy-code-changes), through the single entrypoint
+[scripts/deploy-azure.sh](scripts/deploy-azure.sh) — identical commands locally and in CI. The image tag
+is always the first 7 chars of the commit SHA (`$CI_COMMIT_SHA` on GitLab, `$BITBUCKET_COMMIT` on
+Bitbucket, `git rev-parse --short HEAD` locally), plus `latest`.
+
+### GitLab CI ([.gitlab-ci.yml](.gitlab-ci.yml))
+
+Remote `git@gitlab.com:linchen911/fastapi-postgres-ai.git`; runs on GitLab.com shared runners.
+
+| Trigger | Jobs |
+|---|---|
+| any push / MR | terraform, helm, ansible, Playwright e2e — all offline, never touches Azure |
+| push to `main` | the four test jobs, then **build & push → deploy → verify** (stages `test` → `build` → `deploy` → `verify`) |
+
+| Job | Stage | Image | Runs |
+|---|---|---|---|
+| `test:terraform` | test | `hashicorp/terraform:1.9.5` | `./scripts/test-terraform.sh` |
+| `test:helm` | test | `alpine/helm:3.16.4` | `./scripts/test-helm.sh` |
+| `test:ansible` | test | `python:3.12-slim` | `./scripts/test-ansible.sh` |
+| `test:e2e` | test | `mcr.microsoft.com/playwright:v1.63.0-noble` | `npm ci && npm run test:e2e` |
+| `build:image` | build | `docker:27.5-cli` + `services: [docker:27.5-dind]` | `./scripts/deploy-azure.sh build` |
+| `deploy:azure` | deploy | `mcr.microsoft.com/azure-cli:2.79.0` | `./scripts/deploy-azure.sh update` |
+| `verify:azure` | verify | `alpine:3.22` (`apk add curl`) | `./scripts/deploy-azure.sh verify` |
+
+Notes:
+
+- **docker-in-docker** instead of Bitbucket's docker service: `DOCKER_HOST=tcp://docker:2375` with
+  `DOCKER_TLS_CERTDIR=""` (GitLab's documented recipe). The dind service is privileged, so the default
+  buildx builder works — no `DOCKER_BUILDKIT=0` override is needed or set.
+- `deploy:azure` is registered as GitLab **environment `production`** with the live URL, so every deploy
+  shows up under Operate → Environments.
+- There is no separate "redeploy without code change" pipeline: use **Run pipeline** on `main` (re-runs
+  the tests too), or run `./scripts/deploy-azure.sh all` locally.
+- A `workflow` rule skips the branch pipeline while the branch has an open MR, so one commit is not
+  tested twice; deploy rules key off `$CI_COMMIT_BRANCH`, which only exists in branch pipelines — a merge
+  into `main` still deploys.
+- The four test jobs are `interruptible: true` (a new push cancels them); the deploy jobs are not.
+- Runners: Settings → CI/CD → Runners must have the **shared GitLab.com runners** enabled (they support
+  docker-in-docker, which `build:image` needs). Watch the monthly free-tier minute quota — the image
+  build is the expensive job.
+
+#### CI/CD variables (GitLab)
+
+Settings → CI/CD → Variables, **Type: Variable** (not Environment). Mark the two secret ones **Masked**:
+
+| Variable | Masked | Value |
+|---|---|---|
+| `ACR_LOGIN_SERVER` | no | `acrfastapiai001.azurecr.io` |
+| `ACR_USERNAME` | no | `az acr credential show --name acrfastapiai001 --query username -o tsv` |
+| `ACR_PASSWORD` | **yes** | `az acr credential show --name acrfastapiai001 --query 'passwords[0].value' -o tsv` |
+| `AZ_RESOURCE_GROUP` | no | `rg-fastapi-postgres-ai` |
+| `CA_NAME` | no | `ca-fastapi-ai` |
+| `AZURE_TENANT_ID` | no | `174cc61a-d946-4fe4-a087-64d9809e04ba` |
+| `AZURE_CLIENT_ID` | no | service principal `appId` (same `sp-fastapi-postgres-ai-ci` as Bitbucket) |
+| `AZURE_CLIENT_SECRET` | **yes** | service principal `password` |
+| `AZURE_SUBSCRIPTION_ID` | no | `e3fba42e-66f5-48e3-8950-dd72016da2bf` |
+
+Masked values must be ≥ 8 characters and cannot contain leading/trailing whitespace or characters
+outside GitLab's allowed set — the ACR password and service principal secret both qualify. If a value
+fails to mask, fall back to a **File** variable and source it, or leave it unmasked (it is not printed
+by the scripts anyway). The service principal and its local copy are described under
+[Service principal](#service-principal) below.
+
+Without these variables the pipeline still runs all four tests — only `build:image` fails, and it fails
+*fast* (before the ~minutes-long docker build) with
+`ACR_USERNAME/ACR_PASSWORD not set as CI variables`.
+
+### Bitbucket Pipelines ([bitbucket-pipelines.yml](bitbucket-pipelines.yml))
 
 | Trigger | Steps |
 |---|---|
@@ -124,8 +189,7 @@ az postgres flexible-server show -g $AZ_RESOURCE_GROUP -n $PG_SERVER --query sta
 | Deploy image to Container Apps | `mcr.microsoft.com/azure-cli:2.79.0` | `./scripts/deploy-azure.sh update` |
 | Verify live deployment | `alpine:3.22` (`apk add curl`) | `./scripts/deploy-azure.sh verify` |
 
-The image tag is the first 7 chars of `$BITBUCKET_COMMIT` (locally `git rev-parse --short HEAD`), plus
-`latest`. The Docker service is set to `memory: 3072` — the 1024 MB default is too small for the
+The Docker service is set to `memory: 3072` — the 1024 MB default is too small for the
 multi-stage build (`npm ci` + `pip install`), and 3072 is the maximum for a 1x step.
 
 The build step exports `DOCKER_BUILDKIT=0`: with docker ≥ 23, `docker build` is an alias for
@@ -134,7 +198,7 @@ docker service rejects (`authorization denied by plugin pipelines`). The legacy 
 documented workaround ([BCLOUD-22066](https://jira.atlassian.com/browse/BCLOUD-22066)); the Dockerfile
 uses no BuildKit-only syntax, so it builds the same image. Do not remove that line.
 
-### Repository variables
+#### Repository variables (Bitbucket)
 
 Bitbucket → Repository settings → Variables. Mark the two secret ones as **secured** (they are masked in
 build logs); everything else can stay plain.
@@ -196,11 +260,12 @@ az acr repository delete -n acrfastapiai001 --image fastapi-postgres-ai:adb5ce6-
 
 ## Verify
 
-Run on demand after any deploy — both suites hit the live URL. Neither runs in the `default`
-(test-only) pipeline: the app scales to zero and Azure pauses the Free Trial subscription when its credit
-runs out, so a live check must not block a plain push. The HTTP smoke suite does run automatically as the
-last step of an Azure deploy (`main` push or the manual `deploy-azure` pipeline) with
-`AZURE_SMOKE_RETRIES=20`; the browser suite stays manual.
+Run on demand after any deploy — both suites hit the live URL. Neither runs on an ordinary push: the app
+scales to zero and Azure pauses the Free Trial subscription when its credit runs out, so a live check must
+not block a plain push (Bitbucket's `default` pipeline and GitLab's `test` jobs are offline-only). The HTTP
+smoke suite does run automatically as the last step of an Azure deploy (a `main` push on either pipeline,
+or Bitbucket's manual `deploy-azure` pipeline) with `AZURE_SMOKE_RETRIES=20`; the browser suite stays
+manual.
 
 ```bash
 ./scripts/test-azure.sh              # HTTP smoke — 22 assertions
