@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 const baseURL =
   process.env.AZURE_BASE_URL ||
-  'https://ca-fastapi-ai.jollywave-3dee1d3c.germanywestcentral.azurecontainerapps.io';
+  'https://ca-fastapi-ai.icysmoke-2cbed8c2.germanywestcentral.azurecontainerapps.io';
 
 export default defineConfig({
   testDir: './tests',

@@ -2,8 +2,9 @@
 # Canonical Azure deployment smoke test. Runs on demand (`./scripts/test-azure.sh`)
 # and as the last step of an Azure deploy (`./scripts/deploy-azure.sh verify`) —
 # never from the test-only default pipeline: it hits the live Container Apps URL,
-# which scales to zero when idle and lives on a Free Trial subscription that Azure
-# pauses when its credit runs out, so it must not gate an ordinary push.
+# which scales to zero when idle and lives on a subscription with a hard spending
+# limit that Azure disables once the free credit runs out, so it must not gate an
+# ordinary push.
 #
 # Usage:   ./scripts/test-azure.sh
 # Env:     AZURE_BASE_URL              target (default: the deployed FQDN)
@@ -22,7 +23,7 @@ if ! command -v curl >/dev/null 2>&1; then
     exit 1
 fi
 
-BASE_URL=${AZURE_BASE_URL:-https://ca-fastapi-ai.jollywave-3dee1d3c.germanywestcentral.azurecontainerapps.io}
+BASE_URL=${AZURE_BASE_URL:-https://ca-fastapi-ai.icysmoke-2cbed8c2.germanywestcentral.azurecontainerapps.io}
 BASE_URL=${BASE_URL%/}
 ADMIN_ACCOUNT=${AZURE_ADMIN_ACCOUNT:-admin}
 ADMIN_PASSWORD=${AZURE_ADMIN_PASSWORD:-admin123}

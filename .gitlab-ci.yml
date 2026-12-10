@@ -123,7 +123,7 @@ deploy:azure:
   image: mcr.microsoft.com/azure-cli:2.79.0
   environment:
     name: production
-    url: https://ca-fastapi-ai.jollywave-3dee1d3c.germanywestcentral.azurecontainerapps.io
+    url: https://ca-fastapi-ai.icysmoke-2cbed8c2.germanywestcentral.azurecontainerapps.io
   script:
     - ./scripts/deploy-azure.sh update
   rules:

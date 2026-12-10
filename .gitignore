@@ -31,3 +31,6 @@ ansible/vars/vault.yml
 # Playwright
 frontend/test-results/
 frontend/playwright-report/
+
+# Azure local artifacts (database dumps, reports) — never commit these
+output/

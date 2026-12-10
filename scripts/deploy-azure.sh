@@ -11,7 +11,7 @@
 #   all      build -> update -> verify                   (default; local use)
 #
 # Env (defaults are loaded from ~/.config/fastapi-postgres-ai/azure.env when present):
-#   ACR_LOGIN_SERVER   default acrfastapiai001.azurecr.io
+#   ACR_LOGIN_SERVER   default acrfastapiai002.azurecr.io
 #   ACR_USERNAME / ACR_PASSWORD     ACR push credentials — REQUIRED in CI
 #                                   (the build fails fast without them);
 #                                   locally optional: reuses an existing
@@ -26,7 +26,9 @@
 #                                  when all three are set, `update` logs in as that
 #                                  service principal (CI); otherwise an already
 #                                  logged-in az context is used (local)
-#   AZURE_SUBSCRIPTION_ID  optional subscription to select after az login
+#   AZURE_SUBSCRIPTION_ID  subscription to select after az login (and, when not
+#                          logging in as a SP, to switch the existing context to);
+#                          falls back to AZ_SUBSCRIPTION_ID from azure.env
 #   DRY_RUN=1          print the docker/az commands instead of running them
 #   AZURE_SMOKE_*      forwarded to scripts/test-azure.sh (verify raises the
 #                      cold-start retries to 20x6s by default)
@@ -58,7 +60,7 @@ if [ -f "$AZURE_ENV_FILE" ]; then
     set +a
 fi
 
-ACR_LOGIN_SERVER=${ACR_LOGIN_SERVER:-acrfastapiai001.azurecr.io}
+ACR_LOGIN_SERVER=${ACR_LOGIN_SERVER:-acrfastapiai002.azurecr.io}
 AZ_RESOURCE_GROUP=${AZ_RESOURCE_GROUP:-rg-fastapi-postgres-ai}
 CA_NAME=${CA_NAME:-ca-fastapi-ai}
 IMAGE_NAME=${IMAGE_NAME:-fastapi-postgres-ai}
@@ -68,7 +70,9 @@ ACR_PASSWORD=${ACR_PASSWORD:-}
 AZURE_TENANT_ID=${AZURE_TENANT_ID:-}
 AZURE_CLIENT_ID=${AZURE_CLIENT_ID:-}
 AZURE_CLIENT_SECRET=${AZURE_CLIENT_SECRET:-}
-AZURE_SUBSCRIPTION_ID=${AZURE_SUBSCRIPTION_ID:-}
+# azure.env calls it AZ_SUBSCRIPTION_ID (the name AZURE_RUNBOOK.md uses), CI
+# calls it AZURE_SUBSCRIPTION_ID — accept either, CI wins when both are set.
+AZURE_SUBSCRIPTION_ID=${AZURE_SUBSCRIPTION_ID:-${AZ_SUBSCRIPTION_ID:-}}
 
 DRY_RUN=${DRY_RUN:-0}
 
@@ -150,11 +154,17 @@ update() {
             --password "$AZURE_CLIENT_SECRET" \
             --tenant "$AZURE_TENANT_ID" \
             --only-show-errors --output none
-        if [ -n "$AZURE_SUBSCRIPTION_ID" ]; then
-            run az account set --subscription "$AZURE_SUBSCRIPTION_ID" --only-show-errors
-        fi
     elif ! az account show --only-show-errors >/dev/null 2>&1; then
         die "az is not logged in and AZURE_CLIENT_ID/AZURE_CLIENT_SECRET/AZURE_TENANT_ID are not all set"
+    fi
+
+    # Not just a CI concern: an interactive `az` context can sit on a different
+    # subscription than the one azure.env points at (e.g. after the old
+    # subscription's compute was suspended), and the update would then target a
+    # Container App that does not exist in the current context.
+    if [ -n "$AZURE_SUBSCRIPTION_ID" ]; then
+        echo "==> az account set --subscription $AZURE_SUBSCRIPTION_ID"
+        run az account set --subscription "$AZURE_SUBSCRIPTION_ID" --only-show-errors
     fi
 
     TAG=$(resolve_tag)

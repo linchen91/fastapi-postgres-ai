@@ -131,6 +131,10 @@ Backend endpoint: `GET /news` (no auth required).
 
 ![Azure](./Azure.jpg)
 
+*Portal screenshot of the **original** deployment (subscription `e3fba42e-…`), taken before the
+2026-12-10 migration to `d8e44f6d-…` — the registry, database and FQDN it shows are the old ones.
+The current names are in the table under [Azure Deployment](#azure-deployment).*
+
 ## Project Structure
 
 ```
@@ -493,10 +497,11 @@ Runs `ansible-lint`, a syntax-check of [ansible/playbooks/deploy.yml](ansible/pl
 
 ## Azure Deployment
 
-The production deployment runs on **Azure Container Apps** + **Azure Database for PostgreSQL** and is
-provisioned with the `az` CLI — it is a *separate path* from the Kubernetes tooling above
-(`terraform/`, `helm/`, `k8s/`, `ansible/` still target minikube). Operational details live in
-[AZURE_RUNBOOK.md](AZURE_RUNBOOK.md).
+The production deployment runs on **Azure Container Apps** + **Azure Database for PostgreSQL** in the
+subscription `d8e44f6d-f5aa-4572-8c16-84cc7c9d4e8f` (**Azure for Students**, tenant
+`174cc61a-d946-4fe4-a087-64d9809e04ba`), provisioned with the `az` CLI — it is a *separate path* from
+the Kubernetes tooling above (`terraform/`, `helm/`, `k8s/`, `ansible/` still target minikube).
+Operational details live in [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md).
 
 Deploys happen in two ways: manually with `./scripts/deploy-azure.sh`, or from CI — **GitLab CI**
 ([.gitlab-ci.yml](.gitlab-ci.yml)) or **Bitbucket Pipelines**
@@ -506,23 +511,34 @@ see [Deploy via GitLab CI](#deploy-via-gitlab-ci) and
 
 | | |
 |---|---|
-| App | https://ca-fastapi-ai.jollywave-3dee1d3c.germanywestcentral.azurecontainerapps.io |
+| App | https://ca-fastapi-ai.icysmoke-2cbed8c2.germanywestcentral.azurecontainerapps.io |
 | Swagger | `/docs` |
 | Login | `admin` / `admin123` (seeded on startup — change `ADMIN_PWD_HASH` in [main.py](main.py)) |
+
+> **Live again since 2026-12-10.** The stack now runs in `d8e44f6d-f5aa-4572-8c16-84cc7c9d4e8f`
+> (**Azure for Students**) under new, globally-unique names — `acrfastapiai002` and
+> `pg-fastapi-ai-2`, because the originals are still held by the old subscription
+> `e3fba42e-66f5-48e3-8950-dd72016da2bf`, which Azure has **disabled** (`ManagedClusterSuspended …`)
+> and which is **read-only**, so its resource group cannot be deleted yet. See
+> [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md).
 
 | Resource | Name | Region |
 |---|---|---|
 | Resource group | `rg-fastapi-postgres-ai` | germanywestcentral |
-| Container Registry | `acrfastapiai001` | germanywestcentral |
+| Container Registry | `acrfastapiai002` | germanywestcentral |
 | Container Apps env | `cae-fastapi-ai` | germanywestcentral |
 | Container App | `ca-fastapi-ai` (0.5 vCPU / 1 Gi, 0–3 replicas) | germanywestcentral |
-| PostgreSQL flexible | `pg-fastapi-ai` (B1ms, 32 GB, PG 16, db `dzservice`) | **switzerlandnorth** |
+| PostgreSQL flexible | `pg-fastapi-ai-2` (B1ms, 32 GB, PG 16, db `dzservice`) | **switzerlandnorth** |
 
-**Why the database is in Switzerland North:** this subscription is a Free Trial, which is blocked
-(`restricted: Enabled`) from provisioning Azure Database for PostgreSQL in Germany West Central,
-West Europe and most other nearby regions. Switzerland North is the closest unrestricted one.
-Probe a region with the `.../Microsoft.DBforPostgreSQL/locations/<region>/capabilities` endpoint —
-see [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md#why-postgresql-is-in-switzerland-north).
+**Why the database is in Switzerland North:** it was created on the *previous* subscription, a
+Free-Trial-style offer blocked (`restricted: Enabled`) from provisioning Azure Database for PostgreSQL
+in Germany West Central, West Europe and most other nearby regions — Switzerland North was the closest
+unrestricted one. The current subscription (`d8e44f6d-…`, **Azure for Students**) behaves the same:
+Germany West Central and West Europe are still `restricted: Enabled`, Switzerland North is not, so a
+redeploy keeps PostgreSQL there. Probe a region with the
+`.../Microsoft.DBforPostgreSQL/locations/<region>/capabilities` endpoint (only meaningful once the
+provider is registered) — see
+[AZURE_RUNBOOK.md](AZURE_RUNBOOK.md#why-postgresql-is-in-switzerland-north).
 
 ### First deploy
 
@@ -533,46 +549,55 @@ az account set --subscription "$AZ_SUBSCRIPTION_ID"
 PG_PASSWORD='<generate-a-strong-password>'      # Azure rejects short/simple passwords
 
 az group create -n rg-fastapi-postgres-ai --location germanywestcentral
-for p in Microsoft.App Microsoft.ContainerRegistry Microsoft.DBforPostgreSQL; do
+for p in Microsoft.App Microsoft.ContainerRegistry Microsoft.DBforPostgreSQL Microsoft.OperationalInsights; do
   az provider register -n "$p" --wait
 done
 
-az acr create -g rg-fastapi-postgres-ai -n acrfastapiai001 --sku Basic --admin-enabled true
+az acr create -g rg-fastapi-postgres-ai -n acrfastapiai002 --sku Basic --admin-enabled true
 
-az acr login --name acrfastapiai001
-docker build -t acrfastapiai001.azurecr.io/fastapi-postgres-ai:latest .
-docker push acrfastapiai001.azurecr.io/fastapi-postgres-ai:latest
+az acr login --name acrfastapiai002
+docker build -t acrfastapiai002.azurecr.io/fastapi-postgres-ai:latest .
+docker push acrfastapiai002.azurecr.io/fastapi-postgres-ai:latest
 
-az postgres flexible-server create -g rg-fastapi-postgres-ai -n pg-fastapi-ai \
+az postgres flexible-server create -g rg-fastapi-postgres-ai -n pg-fastapi-ai-2 \
   --location switzerlandnorth --admin-user postgres --admin-password "$PG_PASSWORD" \
   --sku-name Standard_B1ms --tier Burstable --storage-size 32 --version 16 --public-access 0.0.0.0
 az postgres flexible-server db create -g rg-fastapi-postgres-ai \
-  --server-name pg-fastapi-ai --name dzservice
+  --server-name pg-fastapi-ai-2 --name dzservice
 
 az containerapp env create -g rg-fastapi-postgres-ai -n cae-fastapi-ai --location germanywestcentral
 
 # Container Apps cannot pull from ACR without credentials (or a managed identity
 # holding AcrPull) — the create call fails at image pull without one of these.
-ACR_USER=$(az acr credential show --name acrfastapiai001 --query username -o tsv)
-ACR_PASS=$(az acr credential show --name acrfastapiai001 --query 'passwords[0].value' -o tsv)
+ACR_USER=$(az acr credential show --name acrfastapiai002 --query username -o tsv)
+ACR_PASS=$(az acr credential show --name acrfastapiai002 --query 'passwords[0].value' -o tsv)
 
 az containerapp create -g rg-fastapi-postgres-ai -n ca-fastapi-ai --environment cae-fastapi-ai \
-  --image acrfastapiai001.azurecr.io/fastapi-postgres-ai:latest \
+  --image acrfastapiai002.azurecr.io/fastapi-postgres-ai:latest \
   --target-port 8001 --ingress external --cpu 0.5 --memory 1.0Gi \
   --min-replicas 0 --max-replicas 3 \
-  --registry-server acrfastapiai001.azurecr.io \
+  --registry-server acrfastapiai002.azurecr.io \
   --registry-username "$ACR_USER" --registry-password "$ACR_PASS" \
   --env-vars POSTGRES_USER=postgres POSTGRES_PASSWORD="$PG_PASSWORD" \
-    POSTGRES_HOST=pg-fastapi-ai.postgres.database.azure.com POSTGRES_PORT=5432 POSTGRES_DB=dzservice \
+    POSTGRES_HOST=pg-fastapi-ai-2.postgres.database.azure.com POSTGRES_PORT=5432 POSTGRES_DB=dzservice \
     SECRET_KEY=REPLACE_WITH_YOUR_JWT_SECRET_KEY LLM_API_KEY=REPLACE_WITH_YOUR_LLM_API_KEY LLM_BASE_URL=https://openrouter.ai/api/v1 \
     LLM_BASE_MODEL=openrouter/free TAVILY_API_KEY=REPLACE_WITH_YOUR_TAVILY_API_KEY DB_ECHO=false
 ```
+
+The names are not arbitrary: `acrfastapiai001` and `pg-fastapi-ai` are globally unique and still held
+by the old, read-only subscription `e3fba42e-…`, so this deployment uses `acrfastapiai002` and
+`pg-fastapi-ai-2`. PostgreSQL must go in **switzerlandnorth** — on this subscription
+`Microsoft.DBforPostgreSQL` reports `restricted: Enabled` for Germany West Central and West Europe
+(probe any region with the capabilities endpoint in
+[AZURE_RUNBOOK.md](AZURE_RUNBOOK.md#why-postgresql-is-in-switzerland-north)); everything else belongs
+in `germanywestcentral`. `Microsoft.OperationalInsights` is in the registration loop because the
+Container Apps environment creates a Log Analytics workspace.
 
 ### Configuration
 
 The container gets **nothing from `.env`** — it is in `.dockerignore`, so every setting is injected
 through `--env-vars` at deploy time. `POSTGRES_HOST` points at the flexible server's FQDN
-(`pg-fastapi-ai.postgres.database.azure.com`), not the in-cluster `postgres` service name used by
+(`pg-fastapi-ai-2.postgres.database.azure.com`), not the in-cluster `postgres` service name used by
 Kubernetes and Compose.
 
 `.dockerignore` also excludes `terraform/`, `helm/`, `k8s/` and `ansible/`: none of it is needed at
@@ -580,17 +605,18 @@ runtime, and `COPY . .` would otherwise bake their credentials into every image 
 live in `terraform/terraform.tfvars`, `ansible/vars/vault.yml` and `k8s/secret.yml` — `secret_key`,
 `postgres_password`, the OpenRouter and Tavily keys. Images built before that exclusion (`adb5ce6*`,
 `swaggerfix`) do contain them; `69f2e12` and later do not (verified: none of those paths exists in the
-image). Delete the old tags and rotate the values — see
+image). Those old tags live in `acrfastapiai001`, inside the read-only subscription `e3fba42e-…`, so
+they **cannot be deleted yet** — but the values they contain must be rotated regardless. See
 [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md#secrets-never-reach-the-image).
 
 ### Redeploy
 
 ```bash
-az acr login --name acrfastapiai001
-docker build -t acrfastapiai001.azurecr.io/fastapi-postgres-ai:$(git rev-parse --short HEAD) .
-docker push acrfastapiai001.azurecr.io/fastapi-postgres-ai:$(git rev-parse --short HEAD)
+az acr login --name acrfastapiai002
+docker build -t acrfastapiai002.azurecr.io/fastapi-postgres-ai:$(git rev-parse --short HEAD) .
+docker push acrfastapiai002.azurecr.io/fastapi-postgres-ai:$(git rev-parse --short HEAD)
 az containerapp update -g rg-fastapi-postgres-ai -n ca-fastapi-ai \
-  --image acrfastapiai001.azurecr.io/fastapi-postgres-ai:$(git rev-parse --short HEAD)
+  --image acrfastapiai002.azurecr.io/fastapi-postgres-ai:$(git rev-parse --short HEAD)
 ```
 
 The same three commands (plus the live smoke test) are wrapped by
@@ -625,15 +651,22 @@ marking the two secret ones as *secured*:
 
 | Variable | Secured | Value |
 |---|---|---|
-| `ACR_LOGIN_SERVER` | no | `acrfastapiai001.azurecr.io` |
-| `ACR_USERNAME` | no | ACR admin user (`az acr credential show`) |
-| `ACR_PASSWORD` | **yes** | ACR admin password (`az acr credential show`) |
+| `ACR_LOGIN_SERVER` | no | `acrfastapiai002.azurecr.io` |
+| `ACR_USERNAME` | no | `az acr credential show --name acrfastapiai002 --query username -o tsv` |
+| `ACR_PASSWORD` | **yes** | `az acr credential show --name acrfastapiai002 --query 'passwords[0].value' -o tsv` |
 | `AZ_RESOURCE_GROUP` | no | `rg-fastapi-postgres-ai` |
 | `CA_NAME` | no | `ca-fastapi-ai` |
 | `AZURE_TENANT_ID` | no | `174cc61a-d946-4fe4-a087-64d9809e04ba` |
 | `AZURE_CLIENT_ID` | no | service principal `sp-fastapi-postgres-ai-ci` (application ID) |
 | `AZURE_CLIENT_SECRET` | **yes** | service principal password — printed once at creation, stored in `bitbucket-ci.env` |
-| `AZURE_SUBSCRIPTION_ID` | no | `e3fba42e-66f5-48e3-8950-dd72016da2bf` |
+| `AZURE_SUBSCRIPTION_ID` | no | `d8e44f6d-f5aa-4572-8c16-84cc7c9d4e8f` |
+
+> **Four of these changed on 2026-12-10** with the move to the new subscription: `AZURE_SUBSCRIPTION_ID`,
+> and `ACR_LOGIN_SERVER` / `ACR_USERNAME` / `ACR_PASSWORD` — the registry is now `acrfastapiai002`,
+> not `acrfastapiai001`. Update **already-stored** pipeline variables too; a stale `ACR_PASSWORD` fails
+> the build step with `UNAUTHORIZED`, a stale `AZURE_SUBSCRIPTION_ID` fails `deploy` with
+> `ResourceNotFound`. The same four values apply to the GitLab table in
+> [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md#gitlab-ci-gitlabciyml).
 
 The pipeline authenticates to Azure as a **service principal** scoped to the resource group (the `update`
 step needs ARM access to point `ca-fastapi-ai` at the new image; ACR push uses the admin credentials above).
@@ -644,9 +677,22 @@ secret is only printed once:
 ```bash
 az ad sp create-for-rbac --name sp-fastapi-postgres-ai-ci \
   --role contributor \
-  --scopes /subscriptions/e3fba42e-66f5-48e3-8950-dd72016da2bf/resourceGroups/rg-fastapi-postgres-ai \
+  --scopes /subscriptions/d8e44f6d-f5aa-4572-8c16-84cc7c9d4e8f/resourceGroups/rg-fastapi-postgres-ai \
   --years 2
 ```
+
+> The existing `sp-fastapi-postgres-ai-ci` (`adf25c25-10f9-4ad9-bf10-21cad4506c65`) did **not** need
+> recreating — but its original role assignment pointed at the old subscription's group, and that
+> subscription is read-only, so on 2026-12-10 it was granted the same scope on the new group:
+>
+> ```bash
+> az role assignment create --assignee adf25c25-10f9-4ad9-bf10-21cad4506c65 \
+>   --role contributor \
+>   --scope /subscriptions/d8e44f6d-f5aa-4572-8c16-84cc7c9d4e8f/resourceGroups/rg-fastapi-postgres-ai
+> ```
+>
+> (The command above is what `create-for-rbac --scopes …` does for a new SP.) Without it the deploy
+> step fails authorization. Details in [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md#service-principal).
 
 Output maps `appId` → `AZURE_CLIENT_ID`, `password` → `AZURE_CLIENT_SECRET`, `tenant` → `AZURE_TENANT_ID`;
 paste them into Bitbucket immediately. Locally nothing changes: your `az` login and
@@ -692,7 +738,8 @@ deploy is tracked there. To redeploy without a code change: **Run pipeline → `
 
 Two suites hit the live site. Neither runs on an ordinary push: [bitbucket-pipelines.yml](bitbucket-pipelines.yml)
 and [.gitlab-ci.yml](.gitlab-ci.yml) both keep their test jobs offline-only, because the app scales to zero
-and the Free Trial subscription is paused once its credit runs out, so a live check must not gate pull
+and the subscription carries a hard spending limit that Azure enforces by disabling it once the credit
+runs out — which is exactly what took the current deployment offline — so a live check must not gate pull
 requests. The HTTP smoke suite *does* run
 automatically as the last step of an Azure deploy (`main` push on either pipeline, or the manual
 `deploy-azure` pipeline on Bitbucket), where a live check is exactly the point — with
@@ -721,6 +768,10 @@ for cold starts). The default `npm run test:e2e` ignores that spec, so CI stays 
 ```bash
 az group delete -n rg-fastapi-postgres-ai --yes --no-wait   # removes everything, incl. Postgres
 ```
+
+That targets the live group in `d8e44f6d-…`. A second group of the same name sits in the old,
+read-only subscription `e3fba42e-…` and cannot be deleted until that subscription is re-enabled — see
+[Known issues](AZURE_RUNBOOK.md#known-issues--follow-ups).
 
 ### Azure-specific pitfalls (already fixed — don't regress these)
 
