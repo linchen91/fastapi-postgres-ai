@@ -127,6 +127,10 @@ Backend endpoint: `GET /news` (no auth required).
 [![GitLab CI status](./GitLab_Pipelines.png)](https://gitlab.com/linchen911/fastapi-postgres-ai/-/pipelines)
 [![Bitbucket Pipelines](./Bitbucket_Pipelines.png)](https://bitbucket.org/linchen91/fastapi-postgres-ai/pipelines)
 
+### Microsoft Azure Deployment
+
+![Azure](./Azure.jpg)
+
 ## Project Structure
 
 ```
