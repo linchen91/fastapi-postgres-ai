@@ -109,6 +109,7 @@ export default function Sidebar({setToken,  account}) {
                     style={{ width: 8, height: 8, display: 'inline-block' }} />
                 ) : null}
                 </NavLink></li>
+                <li className='nav-item'><NavLink className='nav-link' to='/logs'>Logs</NavLink></li>
                 <li className='nav-item'>
                     <Link className='btn btn-outline-secondary mt-3' to='/' onClick={handleLogout}>Logout</Link></li>
             </ul>

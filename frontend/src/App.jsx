@@ -14,6 +14,7 @@ const DevicesMap = lazy(() => import('./pages/DevicesMap'))
 const News = lazy(() => import('./pages/News'))
 const AISearch = lazy(() => import('./pages/AISearch'))
 const DataAnalysis = lazy(() => import('./pages/DataAnalysis'))
+const Logs = lazy(() => import('./pages/Logs'))
 
 function ProtectedRoute({token, children}) {
   if (!token)
@@ -34,6 +35,7 @@ function Layout({token, setToken, account}) {
           <Route path='devices' element={<ProtectedRoute token={token}><Devices /></ProtectedRoute>} />
           <Route path='devicesmap' element={<ProtectedRoute token={token}><Suspense fallback={<div className='text-center p-4'>Loading map...</div>}><DevicesMap /></Suspense></ProtectedRoute>} />
           <Route path='events' element={<ProtectedRoute token={token}><Events /></ProtectedRoute>} />
+          <Route path='logs' element={<ProtectedRoute token={token}><Suspense fallback={<div className='text-center p-4'>Loading logs...</div>}><Logs /></Suspense></ProtectedRoute>} />
           <Route path='news' element={<ProtectedRoute token={token}><Suspense fallback={<div className='text-center p-4'>Loading news...</div>}><News /></Suspense></ProtectedRoute>} />
           <Route path='ai/search' element={<ProtectedRoute token={token}><Suspense fallback={<div className='text-center p-4'>Loading search assistant...</div>}><AISearch /></Suspense></ProtectedRoute>} />
           <Route path='ai/data' element={<ProtectedRoute token={token}><Suspense fallback={<div className='text-center p-4'>Loading data analysis...</div>}><DataAnalysis /></Suspense></ProtectedRoute>} />

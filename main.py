@@ -9,25 +9,30 @@ from fastapi import FastAPI, Depends, Request
 from sqlalchemy import select
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse
-from routers import auth, user, device, role, event, ai_summary, traffic, news, ai_search, data_analysis
+from routers import auth, user, device, role, event, ai_summary, traffic, news, ai_search, data_analysis, logs
 from routers.news import preload_cache
 import uvicorn
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from api_io_log import ApiIOMiddleware
+from app_logging import setup_backend_logging
 from database import engine, Base, AsyncSessionLocal
 from models.user import User
 # Register all tables on Base.metadata (side-effect imports; must not shadow
 # the router names user/device/role imported above)
 import models.user, models.device, models.role, models.roledevice  # noqa: F401
 
+# Capture Python logging, uvicorn logs, print() and stderr into logs/<date>.log
+# so they appear on the Logs page next to the API I/O lines.
+setup_backend_logging()
+
 ADMIN_ACCOUNT = 'admin'
 # bcrypt hash of 'admin123' — replace before any real deployment
 ADMIN_PWD_HASH = '$2b$12$8V10P4sVOhZ9UhTxyXIOFuEtb3.ZDEgW8JTqndVQKL/B5mlx34ggi'
 
 STATIC_DIR = Path(__file__).parent / "static"
-API_PATHS = ("/docs", "/redoc", "/openapi.json", "/auth", "/ai")
+API_PATHS = ("/docs", "/redoc", "/openapi.json", "/auth", "/ai", "/logs")
 # FastAPI's own doc routes are not SPA routes. They must bypass the text/html
 # fallback below, otherwise a browser navigation to /docs gets index.html
 # (200 OK, blank page) instead of Swagger UI.
@@ -74,6 +79,8 @@ async def seed_admin():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Re-run so uvicorn loggers configured after import (reload mode) are bound.
+    setup_backend_logging()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     await seed_admin()
@@ -85,7 +92,7 @@ app = FastAPI(lifespan=lifespan)
 
 app.add_middleware(SPAMiddleware)
 
-app.add_middleware(ApiIOMiddleware)
+app.add_middleware(ApiIOMiddleware, extra_skip_paths={'/logs/stream'})
 
 app.add_middleware(
     CORSMiddleware,
@@ -105,6 +112,7 @@ app.include_router(ai_search.router, prefix='/ai', tags=['AI'])
 app.include_router(data_analysis.router, prefix='/ai', tags=['AI'], dependencies=[Depends(get_current_user)])
 app.include_router(traffic.router, prefix='/ai/traffic', tags=['AI'], dependencies=[Depends(get_current_user)])
 app.include_router(news.router, prefix='/news', tags=['News'])
+app.include_router(logs.router, prefix='/logs', tags=['Logs'])
 
 def custom_openapi():
     if app.openapi_schema:

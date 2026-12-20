@@ -1,0 +1,108 @@
+/* Live API log viewer — dark, monospace, one row per log line. */
+.log-viewer {
+  background: #0d1117;
+  color: #c9d1d9;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  height: calc(100vh - 230px);
+  min-height: 320px;
+  overflow: auto;
+}
+
+.log-entry {
+  border-bottom: 1px solid #21262d;
+}
+
+.log-entry:last-child {
+  border-bottom: none;
+}
+
+.log-row {
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.log-row-clickable {
+  cursor: pointer;
+}
+
+.log-row-clickable:hover {
+  background: #161b22;
+}
+
+.log-time {
+  min-width: 176px;
+  color: #8b949e;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-method {
+  min-width: 58px;
+  text-align: center;
+}
+
+.log-path {
+  color: #79c0ff;
+}
+
+.log-duration {
+  min-width: 62px;
+  text-align: right;
+  color: #8b949e;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-caret {
+  min-width: 12px;
+  color: #8b949e;
+}
+
+.log-level {
+  min-width: 62px;
+  text-align: center;
+}
+
+.log-source {
+  min-width: 110px;
+  max-width: 190px;
+  color: #8b949e;
+}
+
+.log-message {
+  color: #c9d1d9;
+}
+
+.log-msg-warn {
+  color: #e3b341;
+}
+
+.log-msg-error {
+  color: #ff7b72;
+}
+
+.log-raw {
+  color: #8b949e;
+  padding-left: 16px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.log-meta {
+  color: #8b949e;
+  font-size: 11px;
+}
+
+.log-pre {
+  background: #161b22;
+  border: 1px solid #21262d;
+  border-radius: 4px;
+  color: #c9d1d9;
+  margin: 4px 0 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: 8px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 11px;
+}

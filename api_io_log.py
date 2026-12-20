@@ -1,16 +1,16 @@
-import os, time, datetime, logging
+import time, logging
 from typing import Optional
 
-LOG_DIR = 'logs'
-os.makedirs(LOG_DIR, exist_ok=True)
-LOG_PATH = os.path.join(LOG_DIR, f'{datetime.date.today().isoformat()}.log')
+from app_logging import API_IO_FORMAT, LOG_DIR, DailyFileHandler  # noqa: F401  (LOG_DIR re-exported for callers)
 
 logger = logging.getLogger('api-io')
 logger.setLevel(logging.INFO)
 logger.propagate = False
 if not logger.handlers:
-    fh = logging.FileHandler(LOG_PATH, encoding='utf-8')
-    fh.setFormatter(logging.Formatter('%(asctime)s | %(message)s'))
+    # DailyFileHandler picks today's file per record, so the handler keeps
+    # working across midnight (and matches the file the Logs page follows).
+    fh = DailyFileHandler(LOG_DIR)
+    fh.setFormatter(logging.Formatter(API_IO_FORMAT))
     logger.addHandler(fh)
 
 def _is_textual(ct: str) -> bool:
@@ -26,6 +26,7 @@ class ApiIOMiddleware:
         app,
         *,
         skip_paths: Optional[set[str]] = None,
+        extra_skip_paths: Optional[set[str]] = None,
         skip_html: bool = True
     ):
         self.app = app
@@ -36,6 +37,11 @@ class ApiIOMiddleware:
             '/docs/oauth2-redirect',
             '/favicon.ico'
         }
+        # Long-lived streaming endpoints (e.g. the SSE log tail) never finish on
+        # their own: logging them would buffer the whole stream in memory, so
+        # callers can opt them out without having to restate the defaults.
+        if extra_skip_paths:
+            self.skip_paths = self.skip_paths | set(extra_skip_paths)
         self.skip_html = skip_html
 
     async def __call__(self, scope, receive, send):

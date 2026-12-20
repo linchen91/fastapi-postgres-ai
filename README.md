@@ -13,6 +13,7 @@ FastAPI REST API with PostgreSQL database using async SQLAlchemy (asyncpg), feat
 | DevicesMap | Full-screen Leaflet map showing all devices as camera markers with tooltips, popups, and live stream modal |
 | Roles | Role management with inline create/edit form and multi-select device associations |
 | Events | Real-time event log showing device status changes, alarms, and info events |
+| Logs | Live viewer for the combined API request/response + Python backend log (`logs/YYYY-MM-DD.log`) with pause, filter, auto-scroll, and expandable request/response bodies |
 | News | Traffic news map with category filtering, location markers, and per-location map modal |
 | Search Assistant | AI-powered search chat using LangGraph, Tavily API, and OpenRouter LLM |
 | Data Analysis | Upload a supported data file and generate an interactive chart and analysis report; choose standard or deep analysis |
@@ -122,6 +123,26 @@ The [News](frontend/src/pages/News.jsx) page displays real-time traffic messages
 
 Backend endpoint: `GET /news` (no auth required).
 
+### Logs (Live)
+
+The [Logs](frontend/src/pages/Logs.jsx) page tails the current log file written by [api_io_log.py](api_io_log.py) and [app_logging.py](app_logging.py) (`logs/<YYYY-MM-DD>.log`) in real time. Each file mixes three line shapes:
+
+| Line | Example | Source |
+|------|---------|--------|
+| API I/O | `<time> \| GET /users/ - 200 (12 ms) \| reqCT=... \| ...` | `ApiIOMiddleware` in `api_io_log.py` |
+| Python logging | `<time> \| INFO routers.news: Traffic cache pre-warmed: 5 messages` | root logger + `uvicorn`/`uvicorn.error` |
+| Console output | `<time> \| STDOUT: ...` / `<time> \| STDERR: ...` | `print()` and raw stderr (tracebacks) |
+
+- **Initial snapshot** - `GET /logs/tail?file=current&lines=200` (also embedded in the stream's `init` event)
+- **Live stream** - `GET /logs/stream?file=current&lines=200` returns Server-Sent Events (`init`, `lines`, `rotate`, `reset`, `ping`); the browser consumes it with `fetch()` + `ReadableStream` so the JWT stays in the `Authorization` header
+- **File list** - `GET /logs/files` lists dated log files on disk (only names matching `YYYY-MM-DD.log` are readable)
+- **Midnight rollover** - Following `current` automatically switches to the new day's file
+- **Viewer controls** - Pause/Resume, Clear, auto-scroll toggle, text filter, and click a row to expand details (API rows show request/response bodies; log/output rows show the full line)
+- **No self-logging** - `/logs/stream` is skipped by `ApiIOMiddleware` so the long-lived stream is not buffered or logged
+- **Lazy-loaded** - Logs page is code-split via `React.lazy()`
+
+All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
+
 ### CI
 
 [![GitLab CI status](./GitLab_Pipelines.png)](https://gitlab.com/linchen911/fastapi-postgres-ai/-/pipelines)
@@ -138,6 +159,7 @@ Backend endpoint: `GET /news` (no auth required).
 ├── database.py            # Async DB engine & session factory (asyncpg)
 ├── llmbase.py             # Shared LLM (OpenRouter) and Tavily client singletons
 ├── api_io_log.py          # Request/response logging middleware
+├── app_logging.py         # Backend output (logging, print, stderr, uvicorn) -> logs/YYYY-MM-DD.log
 ├── core/
 │   └── security.py        # JWT auth, password hashing, OAuth2 scheme, async current-user dependency
 ├── models/
@@ -162,12 +184,14 @@ Backend endpoint: `GET /news` (no auth required).
 │   ├── ai_summary.py      # AI summary endpoint (OpenRouter integration)
 │   ├── ai_search.py       # LangGraph search assistant (Tavily + OpenRouter)
 │   ├── traffic.py         # Traffic analysis endpoint (YOLOv8 vehicle detection)
-│   └── news.py            # Traffic news endpoint (BR.de traffic data + cache)
+│   ├── news.py            # Traffic news endpoint (BR.de traffic data + cache)
+│   └── logs.py            # Log viewer endpoints (file list, tail, SSE live stream)
 ├── frontend/              # React + Vite frontend application
 │   ├── src/
-│   │   ├── pages/         # Login, Home, Users, Devices, DevicesMap, Roles, Events, News, AISearch pages
+│   │   ├── pages/         # Login, Home, Users, Devices, DevicesMap, Roles, Events, Logs, News, AISearch pages
 │   │   ├── components/    # Sidebar, AISummary components
 │   │   ├── axios.js       # Centralized Axios instance with 401 interceptor
+│   │   ├── logParser.js   # Parses API I/O, Python logging, and STDOUT/STDERR log lines
 │   │   ├── configContext.jsx  # App configuration context
 │   │   └── eventsContext.jsx  # Real-time events context (WebSocket + REST)
 │   ├── tests/             # Playwright e2e tests (offline, API mocked) + azure-live.spec.js (live Azure)
@@ -827,7 +851,13 @@ Or use Docker Compose, which builds the frontend automatically.
 
 **Skipped by default:** `/docs`, `/redoc`, `/openapi.json`, `/docs/oauth2-redirect`, `/favicon.ico`, and `OPTIONS` requests.
 
-**Logs:** Written to `logs/YYYY-MM-DD.log` (one file per day, auto-created).
+**Logs:** Written to `logs/YYYY-MM-DD.log` (one file per day, auto-created). The same file also receives the backend's own output via [app_logging.py](app_logging.py):
+
+- **Python `logging`** - records from the root logger (all app loggers such as `routers.news`) and from `uvicorn` / `uvicorn.error` are formatted as `<time> | <LEVEL> <logger>: <message>`
+- **`print()` / stderr** - `sys.stdout` and `sys.stderr` are mirrored to the console and written as `STDOUT: <line>` / `STDERR: <line>` (ANSI colour codes stripped)
+- **Daily rollover** - `DailyFileHandler` switches to the new day's file at midnight and flushes every record so the live viewer sees lines immediately
+- **No duplicates / noise** - `uvicorn.access` is left on the console only (API I/O already logs each request); SQLAlchemy `echo=True` statements are excluded from the file; noisy third-party loggers (`httpx`, `openai`, `asyncio`, ...) are set to `WARNING`
+- **Reload-safe** - `setup_backend_logging()` runs at import and again in the lifespan hook so uvicorn loggers configured after import (reload mode) are bound exactly once
 
 **Config options** (in [main.py](main.py#L11)):
 
