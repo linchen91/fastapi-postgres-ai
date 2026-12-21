@@ -779,8 +779,18 @@ aws configure                       # region eu-north-1, account 912748707475
 
 Terraform outputs the public `app_url` (HTTPS via CloudFront's default
 certificate); log in with the seeded `admin` / `admin123` account and change the
-password. The ALB URL is also available as `alb_url` (plain HTTP). Tear
-everything down with `./scripts/aws-destroy.sh`.
+password.
+
+### AWS URLs
+
+| Endpoint | URL | Notes |
+|----------|-----|-------|
+| **HTTPS (CloudFront — use this)** | https://d35rlqsnxkzzzn.cloudfront.net | Valid TLS cert, HTTP redirects to HTTPS; `app_url` output |
+| HTTP (ALB direct) | http://fastapi-postgres-ai-prod-alb-1553405536.eu-north-1.elb.amazonaws.com | Plain HTTP on port 80 only; `alb_url` output |
+
+Re-run `terraform -chdir=terraform/aws output` after any redeploy that changes
+infrastructure to refresh these values. Tear everything down with
+`./scripts/aws-destroy.sh`.
 
 Full details — architecture, cost, secret rotation, logs, troubleshooting — are
 in [AWS_RUNBOOK.md](AWS_RUNBOOK.md).
