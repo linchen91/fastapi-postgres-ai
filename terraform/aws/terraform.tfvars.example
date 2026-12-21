@@ -1,0 +1,27 @@
+# Copy to terraform.tfvars and adjust. terraform.tfvars is git-ignored.
+# Secrets can also be supplied via TF_VAR_* env vars (scripts/aws-deploy.sh
+# reads them from .env automatically).
+
+aws_region  = "eu-north-1"
+environment = "prod"
+
+# Optional: restrict who can reach the ALB (e.g. ["203.0.113.10/32"]).
+# alb_ingress_cidrs = ["0.0.0.0/0"]
+
+# Optional: custom domain + ACM certificate enables HTTPS and HTTP->HTTPS.
+# acm_certificate_arn = "arn:aws:acm:eu-north-1:912748707475:certificate/..."
+
+# Database sizing. db.t4g.micro is the cheapest option that fits this app.
+# db_instance_class = "db.t4g.micro"
+# db_multi_az       = false
+
+# Application secrets. Leave empty to auto-generate the JWT key and DB
+# password; LLM/Tavily keys must be provided for the AI features to work.
+# llm_api_key    = "..."
+# llm_base_url   = "https://openrouter.ai/api/v1"
+# llm_base_model = "openrouter/free"
+# tavily_api_key = "..."
+
+# api_cpu           = 512
+# api_memory        = 1024
+# api_desired_count = 1

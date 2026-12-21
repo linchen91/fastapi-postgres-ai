@@ -766,6 +766,25 @@ az group delete -n rg-fastapi-postgres-ai --yes --no-wait   # removes everything
    `curl` sends `Accept: */*` and gets real Swagger UI, so only a browser-style Accept header — or
    `./scripts/test-azure.sh` — exposes the problem.
 
+## AWS Deployment
+
+The AWS stack lives in [`terraform/aws/`](terraform/aws/) (ECS Fargate + RDS
+PostgreSQL + ALB + ECR + Secrets Manager) and is separate from the Kubernetes
+Terraform above. One command builds, pushes and deploys:
+
+```bash
+aws configure                       # region eu-north-1, account 912748707475
+./scripts/aws-deploy.sh             # build -> ECR push -> terraform apply -> health check
+```
+
+Terraform outputs the public `app_url`; log in with the seeded `admin` /
+`admin123` account and change the password. HTTPS is enabled by setting
+`acm_certificate_arn` in `terraform/aws/terraform.tfvars`. Tear everything down
+with `./scripts/aws-destroy.sh`.
+
+Full details — architecture, cost, secret rotation, logs, troubleshooting — are
+in [AWS_RUNBOOK.md](AWS_RUNBOOK.md).
+
 ## Unit Tests
 
 Unit tests use **pytest** and live in [tests/](tests/). They cover the async engine connection-pool configuration (`DB_*` env vars, `pool_pre_ping`, recycle, echo), the AI Summary endpoint's OpenRouter retry/backoff and error-detail behavior, `llmbase.py` singleton/cache behavior (`tests/test_llmbase.py`), and the `data_analysis` pipeline (`tests/test_data_analysis.py`: `clean_data`, `aggregate_for_charting`, `detect_anomalies`, `build_deterministic_chart`, report nodes, helper functions). All new changes are covered.
