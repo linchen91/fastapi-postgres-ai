@@ -12,7 +12,10 @@ files and their state are untouched.
 
 ```
 Internet
-   │  :80 (and :443 when an ACM cert is configured)
+   │  https://<id>.cloudfront.net  (default CloudFront certificate)
+   ▼
+CloudFront                       no caching, forwards all methods/headers
+   │  http :80 (origin)
    ▼
 Application Load Balancer        public subnets, 2 AZs
    │  :8001
@@ -29,6 +32,10 @@ CloudWatch Logs /ecs/<project>-<env>
 
 Design notes:
 
+- **CloudFront provides HTTPS without a domain.** Browsers auto-upgrade typed
+  URLs to HTTPS; the ALB has no 443 listener, so those requests hang. CloudFront's
+  default `*.cloudfront.net` certificate fixes that. It also means clients never
+  need to reach the ALB directly. Set `enable_cloudfront = false` to remove it.
 - **No NAT gateway.** Fargate tasks run in public subnets with a public IP so
   they can reach ECR, Secrets Manager and CloudWatch. Their security group only
   accepts traffic from the ALB. This saves ~$32/month versus a NAT gateway.
@@ -161,13 +168,17 @@ task start.
 
 ### HTTPS with a custom domain
 
-1. Request/import a certificate in **ACM in the same region** (`eu-north-1`)
-   for your domain and validate it.
-2. Point a CNAME/alias for the domain at `alb_dns_name`.
-3. Set `acm_certificate_arn` in `terraform.tfvars` and re-run
-   `./scripts/aws-deploy.sh` (or `terraform -chdir=terraform/aws apply`).
+By default the app is served at `https://<id>.cloudfront.net` using CloudFront's
+default certificate, and port 80 redirects to HTTPS. To use your own domain you
+need a certificate in **ACM in `us-east-1`** (CloudFront only accepts
+certificates from that region) plus a Route 53 alias to the distribution. That
+requires extending `cloudfront.tf` with `aliases` and a `viewer_certificate`
+block.
 
-Terraform then adds a 443 listener and redirects port 80 to it.
+If you prefer the ALB to terminate TLS instead, set `enable_cloudfront = false`,
+request a certificate in the deployment region (`eu-north-1`), point a CNAME at
+`alb_dns_name`, and set `acm_certificate_arn`. Terraform then adds a 443 listener
+and redirects port 80 to it.
 
 ## Operations
 
@@ -283,6 +294,8 @@ the session used by the delete call, hence the external principal.
 | `terraform apply` times out on ECS | first boot can be slow (`preload_cache` at startup); re-run apply, or raise `health_check_grace_period_seconds` |
 | 504 after long AI requests | ALB idle timeout is 120 s; long LLM calls may exceed it |
 | `terraform destroy` leaves resources | check the AWS console for RDS deletion protection or ENIs held by the ALB |
+| Browser hangs / "took too long to respond" | the browser is trying HTTPS; use the CloudFront `app_url`, or the `http://` ALB URL (`alb_url` output) |
+| CloudFront 504 on long AI requests | origin read timeout is 30 s; AI calls slower than that need a different front door or async job |
 
 ### Security notes
 

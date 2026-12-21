@@ -55,6 +55,12 @@ variable "acm_certificate_arn" {
   default     = ""
 }
 
+variable "enable_cloudfront" {
+  description = "Front the ALB with CloudFront so the app is reachable over HTTPS on the default *.cloudfront.net domain."
+  type        = bool
+  default     = true
+}
+
 # --- Database -------------------------------------------------------------
 
 variable "db_instance_class" {

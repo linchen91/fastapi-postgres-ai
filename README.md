@@ -777,10 +777,10 @@ aws configure                       # region eu-north-1, account 912748707475
 ./scripts/aws-deploy.sh             # build -> ECR push -> terraform apply -> health check
 ```
 
-Terraform outputs the public `app_url`; log in with the seeded `admin` /
-`admin123` account and change the password. HTTPS is enabled by setting
-`acm_certificate_arn` in `terraform/aws/terraform.tfvars`. Tear everything down
-with `./scripts/aws-destroy.sh`.
+Terraform outputs the public `app_url` (HTTPS via CloudFront's default
+certificate); log in with the seeded `admin` / `admin123` account and change the
+password. The ALB URL is also available as `alb_url` (plain HTTP). Tear
+everything down with `./scripts/aws-destroy.sh`.
 
 Full details — architecture, cost, secret rotation, logs, troubleshooting — are
 in [AWS_RUNBOOK.md](AWS_RUNBOOK.md).

@@ -4,8 +4,20 @@ output "aws_region" {
 }
 
 output "app_url" {
-  description = "Public URL of the application."
+  description = "Public URL of the application (CloudFront HTTPS when enabled)."
+  value = var.enable_cloudfront ? "https://${aws_cloudfront_distribution.app[0].domain_name}" : (
+    var.acm_certificate_arn != "" ? "https://${aws_lb.main.dns_name}" : "http://${aws_lb.main.dns_name}"
+  )
+}
+
+output "alb_url" {
+  description = "Direct ALB URL (HTTP unless an ACM certificate is configured)."
   value       = var.acm_certificate_arn != "" ? "https://${aws_lb.main.dns_name}" : "http://${aws_lb.main.dns_name}"
+}
+
+output "cloudfront_domain_name" {
+  description = "CloudFront distribution domain (null when disabled)."
+  value       = var.enable_cloudfront ? aws_cloudfront_distribution.app[0].domain_name : null
 }
 
 output "alb_dns_name" {
