@@ -1,0 +1,10 @@
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: api
+  namespace: fastapi-postgres
+  labels:
+    app: api
+spec:
+  lookupPolicy:
+    local: true

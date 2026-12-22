@@ -2,6 +2,19 @@
 
 FastAPI REST API with PostgreSQL database using async SQLAlchemy (asyncpg), featuring JWT authentication, AI-powered features, and a React frontend.
 
+**Live deployment (OpenShift Local / CRC):** https://api-fastapi-postgres.apps-crc.testing
+([Swagger UI](https://api-fastapi-postgres.apps-crc.testing/docs) · [OpenShift console](https://console-openshift-console.apps-crc.testing))
+— log in with `admin` / `admin123`. See [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
+
+### Deployments
+
+| Target | URL / access | Entrypoint | Runbook |
+|--------|--------------|------------|---------|
+| **OpenShift Local (CRC)** | https://api-fastapi-postgres.apps-crc.testing | `./scripts/openshift-deploy.sh all` | [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md) |
+| Azure Container Apps | https://ca-fastapi-ai.jollywave-3dee1d3c.germanywestcentral.azurecontainerapps.io | `./scripts/deploy-azure.sh` | [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md) |
+| AWS (ECS Fargate + RDS) | https://d35rlqsnxkzzzn.cloudfront.net | `./scripts/aws-deploy.sh` | [AWS_RUNBOOK.md](AWS_RUNBOOK.md) |
+| Kubernetes / minikube | NodePort or `kubectl port-forward` | `kubectl apply -f k8s/` (or Terraform/Helm) | [Kubernetes](#kubernetes), [Terraform Deployment](#terraform-deployment) |
+
 ### Pages
 
 | Page | Description |
@@ -206,6 +219,17 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── postgres-service.yml     # ClusterIP service for PostgreSQL
 │   ├── api-deployment.yml       # API deployment with env from ConfigMap/Secret, health probes
 │   └── api-service.yml          # NodePort service for API
+├── openshift/             # OpenShift manifests (Route, BuildConfig/ImageStream, SCC-ready)
+│   ├── configmap.yml      # Non-sensitive config (POSTGRES_HOST=postgres, DB_ECHO=false, ...)
+│   ├── secret.yml         # Placeholder Secret template (script creates app-secrets from .env)
+│   ├── postgres-serviceaccount.yml  # ServiceAccount postgres (bound to anyuid SCC)
+│   ├── postgres-deployment.yml  # PostgreSQL 16-alpine deployment + 1Gi PVC
+│   ├── postgres-service.yml     # ClusterIP service for PostgreSQL
+│   ├── api-imagestream.yml      # ImageStream api (internal registry, local lookup)
+│   ├── api-buildconfig.yml      # Binary Docker build of the repo inside OpenShift
+│   ├── api-deployment.yml       # API deployment (internal registry image, probes, ImageStream trigger)
+│   ├── api-service.yml          # ClusterIP service for API (port 8001)
+│   └── api-route.yml            # Edge-TLS Route with HTTP -> HTTPS redirect
 ├── helm/                  # Helm chart deployed by Terraform (mirrors k8s/)
 │   ├── Chart.yaml         # Chart metadata (fastapi-postgres-ai)
 │   ├── values.yaml        # Chart defaults (secrets empty; Terraform overrides)
@@ -237,7 +261,9 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── test-helm.sh       # helm lint + template entrypoint (local & CI)
 │   ├── test-ansible.sh    # lint + syntax-check + offline assertions (local & CI)
 │   ├── test-azure.sh      # live Azure deployment smoke test (local/manual & post-deploy CI step)
-│   └── deploy-azure.sh    # build + push + deploy + verify entrypoint (local & CI)
+│   ├── deploy-azure.sh    # build + push + deploy + verify entrypoint (local & CI)
+│   ├── test-openshift.sh  # live OpenShift Route smoke test
+│   └── openshift-deploy.sh  # OpenShift apply/build/rollout/verify entrypoint
 ├── tests/                 # pytest unit tests (offline)
 │   ├── conftest.py        # sys.path bootstrap for test imports
 │   ├── test_ai_summary.py # OpenRouter retry/backoff + error detail tests
@@ -254,6 +280,7 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 ├── .dockerignore          # Build exclusions: .env, tfvars/vault/manifests (no secrets in images)
 ├── .gitignore             # Git ignore rules
 ├── AZURE_RUNBOOK.md       # Azure runbook: URLs, resource inventory, CI/CD, costs, redeploy, teardown
+├── OPENSHIFT_RUNBOOK.md   # OpenShift runbook: live URL, deploy/redeploy, SCC notes, verify, teardown
 ├── service.py             # Test service
 └── test.py                # PostgreSQL + vector search test (LangChain + LlamaIndex with OpenRouter)
 ```
@@ -392,6 +419,10 @@ Postgres stores its data on a PVC (`postgres-data`), so the database survives po
 > ```
 > Otherwise the API keeps the old `POSTGRES_PASSWORD` and login fails with `password authentication failed`.
 
+### OpenShift Deployment
+
+OpenShift has its own manifests, in-cluster build, Route and runbook — see [OpenShift Deployment](#openshift-deployment).
+
 ### Terraform Deployment
 
 [terraform/](terraform/) deploys the application as a single Helm release (`helm_release.app`, release name `fastapi-postgres-ai`) rendered from the in-repo chart [helm/](helm/) via the Helm provider. Only the namespace stays a plain Kubernetes resource ([terraform/namespace.tf](terraform/namespace.tf)). The chart produces the same objects as the raw YAML in `k8s/` (ConfigMap, Secret, API + Postgres Deployments/Services, Postgres PVC); the raw manifests remain an alternative for clusters you do not manage with Terraform.
@@ -515,12 +546,85 @@ Runs `ansible-lint`, a syntax-check of [ansible/playbooks/deploy.yml](ansible/pl
 
 **CI:** [.gitlab-ci.yml](.gitlab-ci.yml) and [bitbucket-pipelines.yml](bitbucket-pipelines.yml) run `./scripts/test-terraform.sh` (in `hashicorp/terraform:1.9.5`), `./scripts/test-helm.sh` (in `alpine/helm:3.16.4`), `./scripts/test-ansible.sh` (in `python:3.12-slim` after `pip install ansible-core ansible-lint`), and the Playwright e2e suite (in `mcr.microsoft.com/playwright:v1.63.0-noble`) on every push. Locally and in CI the entrypoints are identical. Pushes to `main` continue with the Azure deploy steps described under [Azure Deployment](#azure-deployment).
 
+## OpenShift Deployment
+
+The app is deployed to **OpenShift Local (CRC)** (OpenShift 5.0.3, single node `crc`) using the raw manifests in [openshift/](openshift/). It is a separate path from the Kubernetes/Terraform/Ansible tooling above — no local Docker, Helm or Terraform is needed: OpenShift builds the API image on-cluster with the `api` Binary BuildConfig and publishes it through an edge-TLS Route.
+
+| | |
+|---|---|
+| App | https://api-fastapi-postgres.apps-crc.testing |
+| Swagger | https://api-fastapi-postgres.apps-crc.testing/docs |
+| OpenShift console | https://console-openshift-console.apps-crc.testing |
+| Login | `admin` / `admin123` (seeded on startup — change `ADMIN_PWD_HASH` in [main.py](main.py)) |
+| Project | `fastapi-postgres` |
+| Image | `image-registry.openshift-image-registry.svc:5000/fastapi-postgres/api:latest` (ImageStream `api`, built by BuildConfig `api`) |
+| Runbook | [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md) |
+
+### Architecture
+
+- **Project** `fastapi-postgres` — created by the deploy script; grant the `developer` user access with `oc adm policy add-role-to-user admin developer -n fastapi-postgres`.
+- **ConfigMap** `app-config` — `POSTGRES_HOST=postgres`, `POSTGRES_PORT=5432`, `POSTGRES_DB=dzservice`, `DB_ECHO=false`, `LLM_BASE_URL`.
+- **Secret** `app-secrets` — `POSTGRES_USER`, `POSTGRES_PASSWORD`, `SECRET_KEY`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_BASE_MODEL`, `TAVILY_API_KEY`. Built from `.env`/environment by the deploy script; `openshift/secret.yml` is only a placeholder template and is not applied.
+- **PostgreSQL** — `postgres:16-alpine` Deployment (`Recreate`) under ServiceAccount `postgres` (bound to the `anyuid` SCC), PVC `postgres-data` (1Gi), ClusterIP Service `postgres:5432`, `pg_isready` probes.
+- **API** — Deployment `api` (`Recreate`, 1 replica) using the internal-registry image, ClusterIP Service `api:8001`, env from the ConfigMap/Secret, probes on `/docs`, and an ImageStream trigger annotation so new builds roll out.
+- **Build** — Binary Docker-strategy BuildConfig `api` (`oc start-build api --from-dir=. --follow`) builds the multi-stage [Dockerfile](Dockerfile) inside OpenShift and pushes `api:latest` to the internal registry.
+- **Route** `api` — edge TLS with HTTP → HTTPS redirect. The [Dockerfile](Dockerfile) makes `/app` group-writable (`chgrp -R 0 /app && chmod -R g=u /app`) for OpenShift's arbitrary UID (so `logs/` is writable), and uvicorn runs with `--proxy-headers --forwarded-allow-ips=*` so redirects keep `https://`.
+
+### Deploy
+
+Prerequisites:
+
+- A logged-in `oc` session (`oc login`; CRC ships `oc` at `~/.crc/bin/oc/oc`, not on `PATH`). Console logins: `kubeadmin` (cluster admin — read the password with `crc console --credentials`, never commit it) or `developer` / `developer` (needs project access).
+- Real values in repo `.env` or exported environment variables (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `SECRET_KEY`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_BASE_MODEL`, `TAVILY_API_KEY`); `.env` is gitignored and `.dockerignored`.
+- Cluster-admin rights once for the `anyuid` SCC binding required by `postgres:16-alpine`:
+  ```bash
+  oc adm policy add-scc-to-user anyuid -z postgres -n fastapi-postgres
+  ```
+  The script attempts this itself and warns if unauthorized; without it the postgres pod cannot start.
+
+```bash
+./scripts/openshift-deploy.sh all      # apply -> build -> rollout -> verify
+```
+
+Or step by step:
+
+```bash
+./scripts/openshift-deploy.sh apply    # project, anyuid SCC, Secret, manifests
+./scripts/openshift-deploy.sh build    # oc start-build api --from-dir=. --follow
+./scripts/openshift-deploy.sh rollout  # wait for postgres, restart/wait for api, print Route URL
+./scripts/openshift-deploy.sh verify   # scripts/test-openshift.sh
+./scripts/openshift-deploy.sh status   # pods/services/routes/builds/pvc
+```
+
+`OPENSHIFT_SKIP_VERIFY=1` skips the smoke test at the end of `all`; `OPENSHIFT_SKIP_SCC=1` skips the SCC binding.
+
+### Redeploy / verify
+
+```bash
+./scripts/openshift-deploy.sh build
+./scripts/openshift-deploy.sh rollout
+./scripts/openshift-deploy.sh verify
+```
+
+Or run `./scripts/test-openshift.sh` directly — it resolves the Route host via `oc` or honours `OPENSHIFT_BASE_URL` and runs 22 HTTP assertions (SPA, runtime config, Swagger/ReDoc/OpenAPI, `/news` variants, https redirect, `/events` 401, admin login, authenticated `/users/`). CRC's Route certificate is self-signed, so the script uses `curl -k` by default (`OPENSHIFT_INSECURE=0` verifies TLS). After changing the Secret, re-run `./scripts/openshift-deploy.sh apply` and restart the API (`oc rollout restart deployment/api -n fastapi-postgres`) — `secretKeyRef` env vars are only read at pod creation.
+
+### OpenShift notes / pitfalls
+
+- **Arbitrary UIDs** — restricted-v2 runs containers as a random UID in group 0; `/app` and `/app/logs` must stay group-writable in the image.
+- **`anyuid` for Postgres** — `postgres:16-alpine` starts as root and drops to `postgres` via `gosu`; the default SCC rejects it.
+- **CRC disk pressure** — the binary build pulls base images and installs dependencies inside the VM. If a build is evicted with `Failed (BuildPodEvicted)`, free space in the CRC VM (for example clear the console downloads cache under `/var/lib/kubelet/pods/*/volumes/kubernetes.io~empty-dir/tmp/download-*`, prune unused images with `crictl rmi --prune`, or enlarge CRC's disk) and rebuild. The build's `--exclude` skips `.git`, `node_modules`, `logs`, test artifacts and deployment folders to keep the upload small.
+- **Self-signed Route certificate** — use `curl -k`, trust CRC's router CA, or replace the Route certificate for real TLS verification.
+- **First build before first rollout** — the `api` pod stays in `ImagePullBackOff` until `api:latest` exists in the internal registry; this is expected.
+- **Teardown** — `oc delete project fastapi-postgres` removes the namespace, Route, PVC and resources; stop the VM with `crc stop`. The explicit SCC cleanup command is in the runbook.
+
+Full operational details — logs, configuration, SCC/disk troubleshooting, secret rotation and teardown — are in [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
+
 ## Azure Deployment
 
 The production deployment runs on **Azure Container Apps** + **Azure Database for PostgreSQL** and is
 provisioned with the `az` CLI — it is a *separate path* from the Kubernetes tooling above
-(`terraform/`, `helm/`, `k8s/`, `ansible/` still target minikube). Operational details live in
-[AZURE_RUNBOOK.md](AZURE_RUNBOOK.md).
+(`terraform/`, `helm/`, `k8s/`, `ansible/` target minikube; [openshift/](openshift/) targets OpenShift).
+Operational details live in [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md).
 
 Deploys happen in two ways: manually with `./scripts/deploy-azure.sh`, or from CI — **GitLab CI**
 ([.gitlab-ci.yml](.gitlab-ci.yml)) or **Bitbucket Pipelines**

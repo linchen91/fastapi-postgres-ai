@@ -1,0 +1,24 @@
+# Binary Docker-strategy build: `oc start-build api --from-dir=. --follow`
+# uploads this repository and builds the existing multi-stage Dockerfile inside
+# OpenShift — no local Docker daemon or external registry is needed.
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: api
+  namespace: fastapi-postgres
+  labels:
+    app: api
+spec:
+  output:
+    to:
+      kind: ImageStreamTag
+      name: api:latest
+  source:
+    type: Binary
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Dockerfile
+  # Builds are started explicitly with `oc start-build` (binary source), so no
+  # SCM/webhook/ConfigChange triggers are needed.
+  triggers: []

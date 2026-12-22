@@ -1,0 +1,21 @@
+# Edge TLS termination: the OpenShift router serves HTTPS (its default
+# *.apps.<cluster-domain> certificate) and forwards plain HTTP to the Service.
+# uvicorn's --proxy-headers in the Dockerfile keeps generated redirects https.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: api
+  namespace: fastapi-postgres
+  labels:
+    app: api
+spec:
+  to:
+    kind: Service
+    name: api
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None

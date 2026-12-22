@@ -28,6 +28,10 @@ RUN echo '{"API_BASE_URL":"'"${API_BASE_URL}"'","APP_TITLE":"Agent Control Syste
 
 RUN mkdir -p logs
 
+# OpenShift runs containers as an arbitrary UID that belongs to group 0 (root).
+# Make /app group-writable so the process can write logs/ without a fixed UID.
+RUN chgrp -R 0 /app && chmod -R g=u /app
+
 EXPOSE 8001
 
 # --proxy-headers: honour X-Forwarded-Proto from the platform's TLS terminator,

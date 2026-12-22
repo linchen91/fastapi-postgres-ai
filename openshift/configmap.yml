@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: fastapi-postgres
+  labels:
+    app: fastapi-postgres-ai
+data:
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: dzservice
+  LLM_BASE_URL: https://openrouter.ai/api/v1
+  DB_ECHO: "false"
