@@ -199,6 +199,15 @@ any stale `/var/lib/kubelet/pods/*/volumes/kubernetes.io~empty-dir/tmp/download-
 and wait ~5 minutes for kubelet's DiskPressure taint to clear before rebuilding. The
 `image-build` Task verifies the Build object reached `Complete` after `oc start-build --follow`.
 
+When the Console operator is `Unmanaged`, it does not regenerate the `openshift-console/console-config`
+ConfigMap, so newly installed Console plugins do not show up in the web UI. After installing
+OpenShift Pipelines, make sure `pipelines-console-plugin` is in `Console.spec.plugins` and in that
+ConfigMap under `plugins`, `pluginsOrder`, and `i18nNamespaces` (URL
+`https://pipelines-console-plugin.openshift-pipelines.svc.cluster.local.:8443/`), then restart
+`deployment/console` in `openshift-console`. Alternatively, briefly set Console back to `Managed`
+until `console-config` includes the plugin, then return it to `Unmanaged` and scale `downloads`
+back to 0.
+
 ## Redeploy (code changes)
 
 CI path (preferred with OpenShift Pipelines + Argo CD):
