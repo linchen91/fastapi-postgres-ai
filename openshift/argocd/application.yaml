@@ -31,5 +31,19 @@ spec:
     - group: apps
       kind: Deployment
       jqPathExpressions:
+        # OpenShift's ImageStream trigger rewrites this to an immutable digest.
         - .spec.template.spec.containers[].image
-        - .spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]
+        # Rollout restarts add a timestamp annotation; ignore the whole map so
+        # an empty map left after removing it does not show up as drift.
+        - .spec.template.metadata.annotations
+    - group: build.openshift.io
+      kind: BuildConfig
+      jqPathExpressions:
+        # Server-defaulted fields that are not part of the minimal manifest.
+        - .spec.triggers
+        - .spec.runPolicy
+        - .spec.failedBuildsHistoryLimit
+        - .spec.successfulBuildsHistoryLimit
+        - .spec.nodeSelector
+        - .spec.postCommit
+        - .spec.resources

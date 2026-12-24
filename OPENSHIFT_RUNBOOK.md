@@ -161,6 +161,19 @@ $OC --context crc-admin apply -f openshift/argocd/application.yaml
 $OC --context crc-admin get applications -n argocd
 ```
 
+The Argo CD operator creates a namespaced instance by default. Label the destination
+namespace once so the operator grants the controller/server RBAC there and adds it to
+the managed-namespace cluster secret (without it the Application reports
+`namespace "fastapi-postgres" ... is not managed`):
+
+```bash
+$OC --context crc-admin label namespace fastapi-postgres argocd.argoproj.io/managed-by=argocd --overwrite
+```
+
+The Application ignores the Deployment's ImageStream-triggered image digest, template
+annotations (`kubectl.kubernetes.io/restartedAt`), and server-defaulted BuildConfig
+fields so GitOps does not fight CI rollouts or self-heal in a loop.
+
 `app-secrets` is still created by `./scripts/openshift-deploy.sh apply` (never from Git).
 
 After both operators are installed, disabling the OperatorHub catalog sources frees disk/memory

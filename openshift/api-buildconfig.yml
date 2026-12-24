@@ -15,6 +15,7 @@ spec:
       name: api:latest
   source:
     type: Binary
+    binary: {}
   strategy:
     type: Docker
     dockerStrategy:

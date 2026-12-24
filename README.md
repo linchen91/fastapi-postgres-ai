@@ -639,6 +639,18 @@ $OC --context crc-admin apply -f openshift/argocd/application.yaml
 $OC --context crc-admin get applications -n argocd
 ```
 
+The Argo CD operator creates a namespaced instance by default. Label the destination
+namespace once so the operator grants the Argo CD controller and server RBAC there and
+includes it in the managed-namespace cluster secret:
+
+```bash
+$OC --context crc-admin label namespace fastapi-postgres argocd.argoproj.io/managed-by=argocd --overwrite
+```
+
+`application.yaml` ignores the Deployment's ImageStream-triggered image digest,
+template annotations (rollout `restartedAt`) and server-defaulted BuildConfig fields;
+otherwise those runtime changes would make the Application loop on self-heal.
+
 `app-secrets` is still created by `./scripts/openshift-deploy.sh apply` (never from Git). After both operators are installed, disabling the OperatorHub catalog sources frees disk/memory on CRC (`OperatorHub.spec.sources[].disabled: true`).
 
 ### Deploy
