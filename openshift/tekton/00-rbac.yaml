@@ -1,0 +1,26 @@
+# Service account used by PipelineRuns for the FastAPI CI pipeline.
+# Namespace-admin (edit + build/webhook triggers + rollout) is enough for
+# git clone, pytest, `oc start-build`, and `oc rollout`, without cluster-admin.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tekton-ci
+  namespace: fastapi-postgres
+  labels:
+    app.kubernetes.io/part-of: fastapi-postgres-ci
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tekton-ci-admin
+  namespace: fastapi-postgres
+  labels:
+    app.kubernetes.io/part-of: fastapi-postgres-ci
+subjects:
+  - kind: ServiceAccount
+    name: tekton-ci
+    namespace: fastapi-postgres
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: admin

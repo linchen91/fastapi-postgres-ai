@@ -1,0 +1,18 @@
+# Install the community Argo CD operator from OperatorHub.
+# AllNamespaces is required for the community operator, so the Subscription
+# lives in openshift-operators alongside the global OperatorGroup.
+# Apply with cluster-admin:
+#   oc --context crc-admin apply -f openshift/operators/argocd-operator.yaml
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: argocd-operator
+  namespace: openshift-operators
+  labels:
+    app.kubernetes.io/part-of: fastapi-postgres-gitops
+spec:
+  channel: alpha
+  installPlanApproval: Automatic
+  name: argocd-operator
+  source: community-operators
+  sourceNamespace: openshift-marketplace

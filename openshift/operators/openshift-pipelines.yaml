@@ -1,0 +1,18 @@
+# Install the Red Hat OpenShift Pipelines operator from OperatorHub.
+# AllNamespaces is the only supported install mode, so the Subscription lives
+# in openshift-operators next to the existing global-operators OperatorGroup.
+# Apply with cluster-admin:
+#   oc --context crc-admin apply -f openshift/operators/openshift-pipelines.yaml
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: openshift-pipelines-operator-rh
+  namespace: openshift-operators
+  labels:
+    app.kubernetes.io/part-of: fastapi-postgres-ci
+spec:
+  channel: pipelines-1.25
+  installPlanApproval: Automatic
+  name: openshift-pipelines-operator-rh
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace

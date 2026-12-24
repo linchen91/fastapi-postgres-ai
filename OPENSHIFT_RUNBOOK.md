@@ -84,7 +84,117 @@ If you create the Secret manually, fill in real values (or run `oc apply` from a
 Environment variables aren't re-read by running pods after a Secret change: re-run
 `./scripts/openshift-deploy.sh apply` and `oc rollout restart deployment/api -n fastapi-postgres`.
 
+## CI with OpenShift Pipelines
+
+The Tekton definitions live in [openshift/tekton/](openshift/tekton/):
+
+| File | Purpose |
+|---|---|
+| `00-rbac.yaml` | ServiceAccount `tekton-ci` + namespace `admin` RoleBinding |
+| `10-git-clone-task.yaml` | Shallow clone of the repo into the shared workspace |
+| `20-python-test-task.yaml` | Runs `pytest tests -q` from `api:latest`; installs only pytest into `/tmp/pytest-deps` |
+| `30-image-build-task.yaml` | Binary Docker build via `BuildConfig/api` (`oc start-build api --from-dir=... --follow`) → ImageStream `api:latest` |
+| `40-deploy-task.yaml` | `oc rollout restart` + `rollout status`, then checks `GET /docs` inside the API pod |
+| `50-pipeline.yaml` | Pipeline `fastapi-ci`: git checkout → Python tests → image build → deploy |
+| `60-pipelinerun.yaml` | Sample PipelineRun (512Mi workspace PVC, SA `tekton-ci`) |
+
+Install the operator once (cluster-admin), then wait for the CSV to succeed:
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC --context crc-admin apply -f openshift/operators/openshift-pipelines.yaml
+$OC --context crc-admin get csv -n openshift-operators | grep pipelines
+```
+
+On CRC keep only core Pipelines to fit the single node's memory/disk:
+
+```bash
+$OC --context crc-admin patch tektonconfig config --type merge -p \
+  '{"spec":{"profile":"lite","pipeline":{"coschedule":"disabled"},"platforms":{"openshift":{"sharedResource":{"enabled":false},"shipwrightBuild":{"enabled":false},"pipelinesAsCode":{"enable":false}}}}}'
+```
+
+Run the pipeline and the live smoke test:
+
+```bash
+./scripts/openshift-pipeline.sh all
+```
+
+Individual stages: `./scripts/openshift-pipeline.sh apply`, `run`, `wait`, `status`, `verify`.
+The Python test step overrides `POSTGRES_PORT=5432` because Kubernetes injects a
+`POSTGRES_PORT=tcp://...` Service link variable into pods in this namespace when no explicit
+value is set. All pipeline step requests are deliberately tiny; the shared workspace PVC is
+only needed for the checkout and build.
+
+## GitOps with Argo CD
+
+The community Argo CD operator and a minimal Argo CD instance are in
+[openshift/operators/argocd-operator.yaml](openshift/operators/argocd-operator.yaml) and
+[openshift/argocd/](openshift/argocd/):
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC --context crc-admin apply -f openshift/operators/argocd-operator.yaml
+$OC --context crc-admin apply -f openshift/argocd/namespace.yaml -f openshift/argocd/argocd.yaml
+$OC --context crc-admin get csv -n openshift-operators | grep argocd
+$OC --context crc-admin get pods,route -n argocd
+```
+
+| | |
+|---|---|
+| **Argo CD UI** | https://argocd-server-argocd.apps-crc.testing |
+| **Username** | `admin` |
+| **Password** | `$OC --context crc-admin get secret argocd-cluster -n argocd -o jsonpath='{.data.admin\.password}' \| base64 -d` |
+
+Argo CD is deliberately sized for CRC (single replicas, non-HA, no Dex/SSO, no
+ApplicationSet/Notifications, small requests, HTTP server behind an edge TLS Route).
+
+[openshift/kustomization.yaml](openshift/kustomization.yaml) is the Argo CD source: it renders
+the nine runtime manifests and intentionally excludes `secret.yml`, `operators/`, `tekton/`,
+and `argocd/`. `openshift/argocd/application.yaml` syncs that kustomization into
+`fastapi-postgres` with auto-sync, pruning and self-heal. It ignores the Deployment's
+ImageStream-triggered image digest and the `kubectl.kubernetes.io/restartedAt` annotation so
+Argo CD does not fight the CI build/rollout. Apply the Application after the manifests are
+pushed to `main`:
+
+```bash
+$OC --context crc-admin apply -f openshift/argocd/application.yaml
+$OC --context crc-admin get applications -n argocd
+```
+
+`app-secrets` is still created by `./scripts/openshift-deploy.sh apply` (never from Git).
+
+After both operators are installed, disabling the OperatorHub catalog sources frees disk/memory
+on CRC (`OperatorHub.spec.sources[].disabled: true`); keep the catalog sources enabled only
+while installing/upgrading operators.
+
+**CRC disk pressure during builds:** the `openshift-console/downloads` deployment regenerates
+a ~3.2 GiB archive directory in its emptyDir and can push kubelet past the default
+ephemeral-storage eviction threshold (~4.6 GiB free) while the multi-stage Docker build is
+running. The console UI keeps working without the CLI downloads server; disable it once as
+cluster-admin before running CI on a tight CRC disk:
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC --context crc-admin patch console.operator.openshift.io cluster --type merge \
+  -p '{"spec":{"managementState":"Unmanaged"}}'
+$OC --context crc-admin scale deployment/downloads -n openshift-console --replicas=0
+$OC --context crc-admin delete pod -n openshift-console -l app=downloads --ignore-not-found
+```
+
+Restore it with `managementState: Managed` and `--replicas=1` if disk space allows. Also clear
+any stale `/var/lib/kubelet/pods/*/volumes/kubernetes.io~empty-dir/tmp/download-*` directories
+and wait ~5 minutes for kubelet's DiskPressure taint to clear before rebuilding. The
+`image-build` Task verifies the Build object reached `Complete` after `oc start-build --follow`.
+
 ## Redeploy (code changes)
+
+CI path (preferred with OpenShift Pipelines + Argo CD):
+
+```bash
+./scripts/openshift-pipeline.sh all
+```
+
+Or rebuild manually with the original deploy script:
 
 ```bash
 ./scripts/openshift-deploy.sh build

@@ -1,0 +1,18 @@
+# Kustomization used by Argo CD (GitOps) and `oc apply -k openshift/`.
+# It intentionally includes runtime manifests + CI definitions, but excludes:
+#   - secret.yml     (placeholder only; real Secret is built from .env)
+#   - operators/     (cluster-scoped operator installs need cluster-admin)
+#   - tekton/        (CI resources are applied by scripts/openshift-pipeline.sh)
+#   - argocd/        (Argo CD operator/CR/Application bootstrap, not app workload)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - configmap.yml
+  - postgres-serviceaccount.yml
+  - postgres-deployment.yml
+  - postgres-service.yml
+  - api-imagestream.yml
+  - api-buildconfig.yml
+  - api-deployment.yml
+  - api-service.yml
+  - api-route.yml

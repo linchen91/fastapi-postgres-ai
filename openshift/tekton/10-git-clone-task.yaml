@@ -1,0 +1,47 @@
+# Pipeline step 1: checkout the application repository into the shared
+# workspace. Clones shallowly by branch/tag (default: main) from GitHub.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: git-clone
+  namespace: fastapi-postgres
+  labels:
+    app.kubernetes.io/part-of: fastapi-postgres-ci
+spec:
+  description: Checkout the FastAPI repository into a Tekton workspace.
+  params:
+    - name: repo-url
+      type: string
+      default: https://github.com/linchen91/fastapi-postgres-ai.git
+      description: Git repository URL.
+    - name: revision
+      type: string
+      default: main
+      description: Branch, tag, or commit to checkout.
+  workspaces:
+    - name: output
+      description: Workspace that receives the repository checkout.
+  steps:
+    - name: clone
+      image: alpine/git:2.45.2
+      imagePullPolicy: IfNotPresent
+      workingDir: $(workspaces.output.path)
+      env:
+        - name: HOME
+          value: /tmp
+      computeResources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
+      script: |
+        #!/bin/sh
+        set -eu
+        git config --global --add safe.directory "$(pwd)"
+        git init -q .
+        git remote add origin "$(params.repo-url)"
+        git fetch -q --depth 1 origin "$(params.revision)"
+        git checkout -q FETCH_HEAD
+        echo "Checked out $(git rev-parse --short HEAD) from $(params.repo-url) ($(params.revision))"

@@ -1,0 +1,35 @@
+# GitOps Application: sync the runtime manifests in openshift/ (via its
+# kustomization.yaml) into the fastapi-postgres namespace on every push.
+# The image is normally changed by OpenShift's ImageStream trigger to an
+# immutable digest and `oc rollout restart` adds a restartedAt annotation, so
+# those two fields are ignored to avoid sync fights / rollout loops.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: fastapi-postgres
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: fastapi-postgres-gitops
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/linchen91/fastapi-postgres-ai.git
+    targetRevision: main
+    path: openshift
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: fastapi-postgres
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - RespectIgnoreDifferences=true
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jqPathExpressions:
+        - .spec.template.spec.containers[].image
+        - .spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]

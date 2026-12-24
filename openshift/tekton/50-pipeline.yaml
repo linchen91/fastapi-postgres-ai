@@ -1,0 +1,67 @@
+# CI pipeline: Git checkout -> Python tests -> Docker image build -> deploy.
+# The build pushes to ImageStream api:latest; the deploy task rolls out the
+# updated API Deployment and checks that /docs responds from inside the pod.
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: fastapi-ci
+  namespace: fastapi-postgres
+  labels:
+    app.kubernetes.io/part-of: fastapi-postgres-ci
+spec:
+  description: FastAPI CI - checkout, pytest, Docker image build, deployment rollout.
+  params:
+    - name: repo-url
+      type: string
+      default: https://github.com/linchen91/fastapi-postgres-ai.git
+    - name: revision
+      type: string
+      default: main
+    - name: namespace
+      type: string
+      default: fastapi-postgres
+  workspaces:
+    - name: source
+      description: Shared workspace passed between checkout, test, and build tasks.
+  tasks:
+    - name: git-checkout
+      taskRef:
+        name: git-clone
+      params:
+        - name: repo-url
+          value: $(params.repo-url)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: output
+          workspace: source
+
+    - name: python-tests
+      runAfter:
+        - git-checkout
+      taskRef:
+        name: python-test
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: docker-image-build
+      runAfter:
+        - python-tests
+      taskRef:
+        name: image-build
+      params:
+        - name: namespace
+          value: $(params.namespace)
+      workspaces:
+        - name: source
+          workspace: source
+
+    - name: deploy-fastapi
+      runAfter:
+        - docker-image-build
+      taskRef:
+        name: deploy-fastapi
+      params:
+        - name: namespace
+          value: $(params.namespace)

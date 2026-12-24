@@ -1,0 +1,28 @@
+# Example PipelineRun. Create a fresh run with:
+#   oc create -f openshift/tekton/60-pipelinerun.yaml -n fastapi-postgres
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: fastapi-ci-
+  namespace: fastapi-postgres
+  labels:
+    app.kubernetes.io/part-of: fastapi-postgres-ci
+spec:
+  pipelineRef:
+    name: fastapi-ci
+  taskRunTemplate:
+    serviceAccountName: tekton-ci
+  params:
+    - name: repo-url
+      value: https://github.com/linchen91/fastapi-postgres-ai.git
+    - name: revision
+      value: main
+  workspaces:
+    - name: source
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 512Mi

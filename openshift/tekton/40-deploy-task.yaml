@@ -1,0 +1,48 @@
+# Pipeline step 4: update the FastAPI Deployment to run the freshly built
+# image and wait for the rollout to become ready. The Deployment's ImageStream
+# trigger already reacts to `api:latest`, and an explicit rollout restart
+# guarantees the new build is picked up even if the tag digest is unchanged.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: deploy-fastapi
+  namespace: fastapi-postgres
+  labels:
+    app.kubernetes.io/part-of: fastapi-postgres-ci
+spec:
+  description: Roll out the updated API Deployment and verify the pod is serving.
+  params:
+    - name: namespace
+      type: string
+      default: fastapi-postgres
+    - name: deployment
+      type: string
+      default: api
+  steps:
+    - name: rollout
+      image: quay.io/openshift/origin-cli:5.0
+      imagePullPolicy: IfNotPresent
+      env:
+        - name: HOME
+          value: /tmp
+        - name: KUBECONFIG
+          value: /tmp/kubeconfig
+      computeResources:
+        requests:
+          cpu: 20m
+          memory: 32Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+      script: |
+        #!/bin/sh
+        set -eu
+        oc login --server=https://kubernetes.default.svc \
+          --token="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" \
+          --insecure-skip-tls-verify=true >/dev/null
+        oc project "$(params.namespace)" >/dev/null
+        oc rollout restart "deployment/$(params.deployment)"
+        oc rollout status "deployment/$(params.deployment)" --timeout=300s
+        oc exec "deployment/$(params.deployment)" -- python -c \
+          "import urllib.request; print('GET /docs ->', urllib.request.urlopen('http://127.0.0.1:8001/docs', timeout=10).status)"
+        echo "Route: https://$(oc get route api -o jsonpath='{.spec.host}')"

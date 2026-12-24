@@ -1,0 +1,56 @@
+# Minimal Argo CD instance managed by the community argocd-operator.
+# Sized for OpenShift Local (CRC), which has tight CPU/memory/disk:
+#   - single replicas, non-HA
+#   - tiny requests so the scheduler fits on the single node
+#   - Dex/SSO, ApplicationSet, and Notifications disabled
+#   - edge-TLS Route with the server in insecure (HTTP) mode behind the router
+apiVersion: argoproj.io/v1beta1
+kind: ArgoCD
+metadata:
+  name: argocd
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: fastapi-postgres-gitops
+spec:
+  ha:
+    enabled: false
+  applicationSet:
+    enabled: false
+  notifications:
+    enabled: false
+  controller:
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+  repo:
+    replicas: 1
+    resources:
+      requests:
+        cpu: 20m
+        memory: 48Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+  redis:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 250m
+        memory: 128Mi
+  server:
+    insecure: true
+    route:
+      enabled: true
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi

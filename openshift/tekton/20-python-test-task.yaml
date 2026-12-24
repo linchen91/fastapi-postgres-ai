@@ -1,0 +1,45 @@
+# Pipeline step 2: run the Python test suite against the freshly checked-out
+# source. Reuses the already-built API image (all runtime dependencies are
+# installed there) and only adds pytest into a writable /tmp target, so no
+# large dependency download is needed per run.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: python-test
+  namespace: fastapi-postgres
+  labels:
+    app.kubernetes.io/part-of: fastapi-postgres-ci
+spec:
+  description: Run pytest against the checked-out source tree.
+  workspaces:
+    - name: source
+      description: Workspace containing the git checkout.
+  steps:
+    - name: pytest
+      image: image-registry.openshift-image-registry.svc:5000/fastapi-postgres/api:latest
+      imagePullPolicy: Always
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: HOME
+          value: /tmp
+        # The PostgreSQL Service in this namespace makes Kubernetes inject
+        # POSTGRES_PORT=tcp://<cluster-ip>:5432 into pods that don't set it.
+        # Override it with the numeric port that database.py expects.
+        - name: POSTGRES_HOST
+          value: localhost
+        - name: POSTGRES_PORT
+          value: "5432"
+      computeResources:
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: "2"
+          memory: 2Gi
+      script: |
+        #!/bin/sh
+        set -eu
+        python -m pip install --quiet --disable-pip-version-check --no-cache-dir \
+          --target /tmp/pytest-deps -r requirements-dev.txt
+        PYTHONPATH="/tmp/pytest-deps:${PYTHONPATH:-}" \
+          python -m pytest tests -q

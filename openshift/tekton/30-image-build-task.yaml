@@ -1,0 +1,65 @@
+# Pipeline step 3: build the Dockerfile inside OpenShift and push the resulting
+# image to the project's ImageStream `api:latest` (internal registry). This
+# reuses the project's binary Docker BuildConfig, which is layer-cached on the
+# CRC node and avoids a rootless Buildah overlay copy.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: image-build
+  namespace: fastapi-postgres
+  labels:
+    app.kubernetes.io/part-of: fastapi-postgres-ci
+spec:
+  description: Build the Docker image with OpenShift BuildConfig and push to ImageStream api:latest.
+  params:
+    - name: namespace
+      type: string
+      default: fastapi-postgres
+    - name: build-name
+      type: string
+      default: api
+  workspaces:
+    - name: source
+      description: Workspace containing the git checkout.
+  steps:
+    - name: start-build
+      image: quay.io/openshift/origin-cli:5.0
+      imagePullPolicy: IfNotPresent
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: HOME
+          value: /tmp
+        - name: KUBECONFIG
+          value: /tmp/kubeconfig
+      computeResources:
+        requests:
+          cpu: 20m
+          memory: 32Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+      script: |
+        #!/bin/sh
+        set -eu
+        oc login --server=https://kubernetes.default.svc \
+          --token="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" \
+          --insecure-skip-tls-verify=true >/dev/null
+        oc project "$(params.namespace)" >/dev/null
+        echo "Building $(params.build-name) from $(pwd) -> ImageStreamTag $(params.build-name):latest"
+        oc start-build "$(params.build-name)" \
+          --from-dir="$(pwd)" \
+          --exclude='(^|/)(\.git|node_modules|logs|\.pytest_cache|__pycache__|test-results|playwright-report|terraform|helm|k8s|openshift|ansible)(/|$)' \
+          --follow
+        # `--follow` can exit 0 if the build pod disappears (e.g. eviction),
+        # so verify the Build object actually reached Complete.
+        build=$(oc get builds -l "buildconfig=$(params.build-name)" \
+          --sort-by=.metadata.creationTimestamp \
+          -o jsonpath='{.items[-1].metadata.name}')
+        phase=$(oc get build "$build" -o jsonpath='{.status.phase}')
+        echo "Build $build phase: $phase"
+        if [ "$phase" != "Complete" ]; then
+          echo "ERROR: build $build did not complete (phase=$phase)" >&2
+          oc describe build "$build" | tail -n 30 >&2 || true
+          exit 1
+        fi
+        echo "Build completed and pushed to image-registry.openshift-image-registry.svc:5000/$(params.namespace)/$(params.build-name):latest"
