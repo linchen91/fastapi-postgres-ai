@@ -93,7 +93,7 @@ The Tekton definitions live in [openshift/tekton/](openshift/tekton/):
 | `00-rbac.yaml` | ServiceAccount `tekton-ci` + namespace `admin` RoleBinding |
 | `10-git-clone-task.yaml` | Shallow clone of the repo into the shared workspace |
 | `20-python-test-task.yaml` | Runs `pytest tests -q` from `api:latest`; installs only pytest into `/tmp/pytest-deps` |
-| `30-image-build-task.yaml` | Binary Docker build via `BuildConfig/api` (`oc start-build api --from-dir=... --follow`) → ImageStream `api:latest` |
+| `30-image-build-task.yaml` | Binary Docker build via `BuildConfig/api` (`oc start-build api --from-dir=... --follow`) → ImageStream `api:latest`; verifies final Build phase and prunes completed/failed builder pods to reclaim CRC disk |
 | `40-deploy-task.yaml` | `oc rollout restart` + `rollout status`, then checks `GET /docs` inside the API pod |
 | `50-pipeline.yaml` | Pipeline `fastapi-ci`: git checkout → Python tests → image build → deploy |
 | `60-pipelinerun.yaml` | Sample PipelineRun (512Mi workspace PVC, SA `tekton-ci`) |
@@ -176,9 +176,14 @@ fields so GitOps does not fight CI rollouts or self-heal in a loop.
 
 `app-secrets` is still created by `./scripts/openshift-deploy.sh apply` (never from Git).
 
-After both operators are installed, disabling the OperatorHub catalog sources frees disk/memory
-on CRC (`OperatorHub.spec.sources[].disabled: true`); keep the catalog sources enabled only
-while installing/upgrading operators.
+After both operators are installed, disable all three OperatorHub catalog sources to free disk/memory
+on CRC (`OperatorHub.spec.sources` must list every source explicitly with `disabled: true`; omitting a
+source leaves it enabled by default). OLM resolves Subscriptions per namespace, so disabling the
+sources breaks resolution of new Subscriptions (and reports `ResolutionFailed` for the existing
+Pipelines Subscription because its `redhat-operators` source is gone). Before installing or upgrading
+an operator, re-enable `community-operators` (and `redhat-operators` for Pipelines), wait for both
+CatalogSources to report `READY`, then disable all three again, delete the catalog pods, and let image
+GC reclaim their index layers.
 
 **CRC disk pressure during builds:** the `openshift-console/downloads` deployment regenerates
 a ~3.2 GiB archive directory in its emptyDir and can push kubelet past the default
@@ -195,9 +200,14 @@ $OC --context crc-admin delete pod -n openshift-console -l app=downloads --ignor
 ```
 
 Restore it with `managementState: Managed` and `--replicas=1` if disk space allows. Also clear
-any stale `/var/lib/kubelet/pods/*/volumes/kubernetes.io~empty-dir/tmp/download-*` directories
-and wait ~5 minutes for kubelet's DiskPressure taint to clear before rebuilding. The
-`image-build` Task verifies the Build object reached `Complete` after `oc start-build --follow`.
+any stale `/var/lib/kubelet/pods/*/volumes/kubernetes.io~empty-dir/tmp/download-*` directories.
+Completed builder pods keep several GiB of npm/pip cache layers each; the deploy script and the
+`image-build` Task delete builder pods (`<build>-build`, resolved from `buildconfig=api`) before and
+after every build to prevent a second build from triggering `DiskPressure` again. After freeing space,
+kubelet's `eviction-pressure-transition-period` is 5 minutes, so `DiskPressure`/the scheduling taint
+can linger even though `df` already shows free space — wait for it to clear before rebuilding. The
+`image-build` Task also waits for the Build object to reach a final phase after `oc start-build
+--follow` (the command can return while the phase is still `Running`).
 
 When the Console operator is `Unmanaged`, it does not regenerate the `openshift-console/console-config`
 ConfigMap, so newly installed Console plugins do not show up in the web UI. After installing
@@ -272,6 +282,11 @@ Overrides: `OPENSHIFT_BASE_URL`, `OPENSHIFT_ADMIN_ACCOUNT`, `OPENSHIFT_ADMIN_PAS
    the VM (prune old images / restart CRC with a larger disk or `crc cleanup`/`crc delete`+`crc start`)
    and rerun `./scripts/openshift-deploy.sh build`. Builds use `--exclude` to skip `.git`,
    `node_modules`, `logs`, test artifacts and deployment folders so the upload stays small.
+   Delete builder pods `<build>-build` (e.g. `oc delete pod api-4-build -n fastapi-postgres`) — they
+   retain multi-GiB writable layers until removed (they are labeled only with
+   `openshift.io/build.name=<build>`, not `buildconfig`). Both the deploy script and pipeline task do
+   this automatically before/after builds; after deleting them allow up to 5 minutes for kubelet to
+   clear `DiskPressure`.
 5. **Windows line endings.** `.env` must be LF for `sh` to source it cleanly; CRLF breaks values.
 6. **Self-signed Route certificate.** CRC's default ingress cert is signed by the local router CA.
    Use `curl -k`, import the CA into the OS/browser trust store, or replace the Route with a
@@ -279,6 +294,41 @@ Overrides: `OPENSHIFT_BASE_URL`, `OPENSHIFT_ADMIN_ACCOUNT`, `OPENSHIFT_ADMIN_PAS
 7. **Ephemeral storage.** The deployment uses one replica and CRC's default storage class
    (`crc-csi-hostpath-provisioner`, `WaitForFirstConsumer`). The PVC binds once the postgres pod is
    scheduled; data survives pod restarts but not `oc delete project fastapi-postgres`.
+
+## Portainer (cluster agent)
+
+Portainer CE on Docker Desktop (https://localhost:9443) manages this cluster through the
+Portainer Agent in [openshift/portainer/](openshift/portainer/) — CE cannot import a kubeconfig,
+so remote Kubernetes clusters connect via Agent. The manifests are not part of
+[openshift/kustomization.yaml](openshift/kustomization.yaml) (Argo CD does not manage them):
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC apply -f openshift/portainer/agent.yaml -f openshift/portainer/route.yaml
+$OC get pods,svc,route -n portainer
+```
+
+`route.yaml` is a **passthrough** Route: the agent serves HTTPS on port 9001 with its own
+certificate, so an edge Route (plain HTTP backend) would not work. The Portainer container
+resolves the Route host to the host gateway and connects to it with TLS verification off:
+
+```bash
+docker run -d --name portainer --restart=always \
+  -p 8000:8000 -p 9443:9443 \
+  --add-host portainer-agent-portainer.apps-crc.testing:host-gateway \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "D:\Docker\Portainer:/data" \
+  portainer/portainer-ce:lts
+```
+
+Environment in Portainer: **Agent**, URL `portainer-agent-portainer.apps-crc.testing:443`
+(TLS with skip verification on both sides). The agent uses the
+`portainer-sa-clusteradmin` ServiceAccount bound to `cluster-admin` (full cluster access).
+The agent Deployment intentionally has no readiness probe: it resolves the headless Service
+during startup, so a NotReady pod would leave that Service's DNS record empty.
+
+Teardown: `$OC delete -f openshift/portainer/agent.yaml -f openshift/portainer/route.yaml`, then
+remove the environment in Portainer.
 
 ## Teardown
 

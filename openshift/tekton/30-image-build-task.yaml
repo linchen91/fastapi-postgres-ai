@@ -46,6 +46,21 @@ spec:
           --insecure-skip-tls-verify=true >/dev/null
         oc project "$(params.namespace)" >/dev/null
         echo "Building $(params.build-name) from $(pwd) -> ImageStreamTag $(params.build-name):latest"
+        # Completed builder pods keep multi-GB writable layers (npm/pip caches,
+        # build context) until deleted. On single-node CRC, two of them can
+        # trigger kubelet DiskPressure and block all new pods, so prune old
+        # non-running builder pods before and after every build.
+        prune_build_pods() {
+          # Builder pods are labeled only with openshift.io/build.name=<build>,
+          # so resolve build names from the BuildConfig and delete <build>-build.
+          oc get builds -l "buildconfig=$(params.build-name)" \
+            -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' |
+          while read -r _b; do
+            [ -n "$_b" ] || continue
+            oc delete pod "${_b}-build" --ignore-not-found >/dev/null 2>&1 || true
+          done
+        }
+        prune_build_pods
         oc start-build "$(params.build-name)" \
           --from-dir="$(pwd)" \
           --exclude='(^|/)(\.git|node_modules|logs|\.pytest_cache|__pycache__|test-results|playwright-report|terraform|helm|k8s|openshift|ansible)(/|$)' \
@@ -55,11 +70,25 @@ spec:
         build=$(oc get builds -l "buildconfig=$(params.build-name)" \
           --sort-by=.metadata.creationTimestamp \
           -o jsonpath='{.items[-1].metadata.name}')
-        phase=$(oc get build "$build" -o jsonpath='{.status.phase}')
+        # `oc start-build --follow` can return while the Build phase is still
+        # Running, so wait briefly for the Build controller to record the final
+        # phase before deciding whether the build succeeded.
+        phase=""
+        i=0
+        while [ "$i" -lt 45 ]; do
+          phase=$(oc get build "$build" -o jsonpath='{.status.phase}')
+          case "$phase" in
+            Complete|Failed|Error|Cancelled) break ;;
+          esac
+          i=$((i + 1))
+          sleep 2
+        done
         echo "Build $build phase: $phase"
         if [ "$phase" != "Complete" ]; then
           echo "ERROR: build $build did not complete (phase=$phase)" >&2
           oc describe build "$build" | tail -n 30 >&2 || true
+          prune_build_pods
           exit 1
         fi
+        prune_build_pods
         echo "Build completed and pushed to image-registry.openshift-image-registry.svc:5000/$(params.namespace)/$(params.build-name):latest"

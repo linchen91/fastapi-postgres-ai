@@ -1,0 +1,22 @@
+# TLS passthrough Route for the Portainer Agent. The agent serves HTTPS on
+# 9001 with its own certificate, so the router must NOT terminate TLS (an edge
+# Route would forward plain HTTP to the TLS-only agent). Portainer connects to
+# this hostname and skips certificate verification.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: portainer-agent
+  namespace: portainer
+  labels:
+    app: portainer-agent
+spec:
+  host: portainer-agent-portainer.apps-crc.testing
+  to:
+    kind: Service
+    name: portainer-agent
+    weight: 100
+  port:
+    targetPort: 9001
+  tls:
+    termination: passthrough
+  wildcardPolicy: None

@@ -4,13 +4,13 @@ FastAPI REST API with PostgreSQL database using async SQLAlchemy (asyncpg), feat
 
 **Live deployment (OpenShift Local / CRC):** https://api-fastapi-postgres.apps-crc.testing
 ([Swagger UI](https://api-fastapi-postgres.apps-crc.testing/docs) · [OpenShift console](https://console-openshift-console.apps-crc.testing))
-— log in with `admin` / `admin123`. See [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
+— log in with `admin` / `admin123`. GitOps: [Argo CD](https://argocd-server-argocd.apps-crc.testing) · Cluster management: [Portainer CE](https://localhost:9443) (via Agent). See [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
 
 ### Deployments
 
 | Target | URL / access | Entrypoint | Runbook |
 |--------|--------------|------------|---------|
-| **OpenShift Local (CRC)** | https://api-fastapi-postgres.apps-crc.testing · Argo CD: https://argocd-server-argocd.apps-crc.testing | `./scripts/openshift-pipeline.sh all` (Tekton CI) | [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md) |
+| **OpenShift Local (CRC)** | https://api-fastapi-postgres.apps-crc.testing · Argo CD: https://argocd-server-argocd.apps-crc.testing · Portainer CE: https://localhost:9443 | `./scripts/openshift-pipeline.sh all` (Tekton CI) | [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md) |
 | Azure Container Apps | https://ca-fastapi-ai.jollywave-3dee1d3c.germanywestcentral.azurecontainerapps.io | `./scripts/deploy-azure.sh` | [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md) |
 | AWS (ECS Fargate + RDS) | https://d35rlqsnxkzzzn.cloudfront.net | `./scripts/aws-deploy.sh` | [AWS_RUNBOOK.md](AWS_RUNBOOK.md) |
 | Kubernetes / minikube | NodePort or `kubectl port-forward` | `kubectl apply -f k8s/` (or Terraform/Helm) | [Kubernetes](#kubernetes), [Terraform Deployment](#terraform-deployment) |
@@ -163,6 +163,7 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 
 - **OpenShift Pipelines (Tekton)** — in-cluster CI on CRC: `./scripts/openshift-pipeline.sh all` runs checkout → pytest → Docker image build → rollout. See [CI with OpenShift Pipelines](#ci-with-openshift-pipelines).
 - **Argo CD GitOps** — syncs the runtime manifests in `openshift/` to the `fastapi-postgres` namespace from `main`. See [GitOps with Argo CD](#gitops-with-argocd).
+- **Portainer CE** — manages the CRC cluster through the Portainer Agent in namespace `portainer` (TLS-passthrough Route). See [Portainer (cluster agent)](#portainer-cluster-agent).
 
 ### Microsoft Azure Deployment
 
@@ -223,7 +224,7 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── api-deployment.yml       # API deployment with env from ConfigMap/Secret, health probes
 │   └── api-service.yml          # NodePort service for API
 ├── openshift/             # OpenShift manifests, Tekton CI, Argo CD GitOps
-│   ├── kustomization.yaml # Runtime manifests only (Argo CD source; excludes secret/operators/tekton/argocd)
+│   ├── kustomization.yaml # Runtime manifests only (Argo CD source; excludes secret/operators/tekton/argocd/portainer)
 │   ├── configmap.yml      # Non-sensitive config (POSTGRES_HOST=postgres, DB_ECHO=false, ...)
 │   ├── secret.yml         # Placeholder Secret template (script creates app-secrets from .env)
 │   ├── postgres-serviceaccount.yml  # ServiceAccount postgres (bound to anyuid SCC)
@@ -236,7 +237,8 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── api-route.yml            # Edge-TLS Route with HTTP -> HTTPS redirect
 │   ├── operators/         # OperatorHub Subscriptions (OpenShift Pipelines, Argo CD)
 │   ├── tekton/            # Tekton CI: RBAC, git-clone, python-test, image-build, deploy tasks, Pipeline, PipelineRun
-│   └── argocd/            # Argo CD namespace, minimal ArgoCD CR, GitOps Application
+│   ├── argocd/            # Argo CD namespace, minimal ArgoCD CR, GitOps Application
+│   └── portainer/         # Portainer Agent RBAC/Service/Deployment + TLS-passthrough Route
 ├── helm/                  # Helm chart deployed by Terraform (mirrors k8s/)
 │   ├── Chart.yaml         # Chart metadata (fastapi-postgres-ai)
 │   ├── values.yaml        # Chart defaults (secrets empty; Terraform overrides)
@@ -270,7 +272,7 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── test-azure.sh      # live Azure deployment smoke test (local/manual & post-deploy CI step)
 │   ├── deploy-azure.sh    # build + push + deploy + verify entrypoint (local & CI)
 │   ├── test-openshift.sh  # live OpenShift Route smoke test
-│   ├── openshift-deploy.sh  # OpenShift apply/build/rollout/verify entrypoint (manual path)
+│   ├── openshift-deploy.sh  # OpenShift apply/build/rollout/verify entrypoint (manual path; waits for final Build phase + prunes builder pods)
 │   └── openshift-pipeline.sh  # Tekton CI driver: apply -> run -> wait -> verify
 ├── tests/                 # pytest unit tests (offline)
 │   ├── conftest.py        # sys.path bootstrap for test imports
@@ -288,7 +290,7 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 ├── .dockerignore          # Build exclusions: .env, tfvars/vault/manifests (no secrets in images)
 ├── .gitignore             # Git ignore rules
 ├── AZURE_RUNBOOK.md       # Azure runbook: URLs, resource inventory, CI/CD, costs, redeploy, teardown
-├── OPENSHIFT_RUNBOOK.md   # OpenShift runbook: live URLs, Pipelines CI, Argo CD GitOps, deploy/redeploy, SCC notes, verify, teardown
+├── OPENSHIFT_RUNBOOK.md   # OpenShift runbook: live URLs, Pipelines CI, Argo CD GitOps, Portainer, deploy/redeploy, SCC/disk notes, verify, teardown
 ├── service.py             # Test service
 └── test.py                # PostgreSQL + vector search test (LangChain + LlamaIndex with OpenRouter)
 ```
@@ -429,7 +431,7 @@ Postgres stores its data on a PVC (`postgres-data`), so the database survives po
 
 ### OpenShift Deployment
 
-OpenShift has its own manifests plus in-cluster CI (OpenShift Pipelines/Tekton) and GitOps (Argo CD) — see [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
+OpenShift has its own manifests plus in-cluster CI (OpenShift Pipelines/Tekton), GitOps (Argo CD), and cluster management via Portainer Agent — see [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
 
 ### Terraform Deployment
 
@@ -563,6 +565,7 @@ The app is deployed to **OpenShift Local (CRC)** (OpenShift 5.0.3, single node `
 | App | https://api-fastapi-postgres.apps-crc.testing |
 | Swagger | https://api-fastapi-postgres.apps-crc.testing/docs |
 | Argo CD | https://argocd-server-argocd.apps-crc.testing |
+| Portainer CE | https://localhost:9443 — environment **Agent** `portainer-agent-portainer.apps-crc.testing:443` (TLS skip verify) |
 | OpenShift console | https://console-openshift-console.apps-crc.testing |
 | Login | `admin` / `admin123` (seeded on startup — change `ADMIN_PWD_HASH` in [main.py](main.py)) |
 | Argo CD login | `admin` / password from Secret `argocd-cluster` in namespace `argocd` |
@@ -577,10 +580,11 @@ The app is deployed to **OpenShift Local (CRC)** (OpenShift 5.0.3, single node `
 - **Secret** `app-secrets` — `POSTGRES_USER`, `POSTGRES_PASSWORD`, `SECRET_KEY`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_BASE_MODEL`, `TAVILY_API_KEY`. Built from `.env`/environment by the deploy script; `openshift/secret.yml` is only a placeholder template and is not applied or committed as a real Secret.
 - **PostgreSQL** — `postgres:16-alpine` Deployment (`Recreate`) under ServiceAccount `postgres` (bound to the `anyuid` SCC), PVC `postgres-data` (1Gi), ClusterIP Service `postgres:5432`, `pg_isready` probes.
 - **API** — Deployment `api` (`Recreate`, 1 replica) using the internal-registry image, ClusterIP Service `api:8001`, env from the ConfigMap/Secret, probes on `/docs`, and an ImageStream trigger annotation so new builds roll out.
-- **Build** — Binary Docker-strategy BuildConfig `api` (`oc start-build api --from-dir=. --follow`) builds the multi-stage [Dockerfile](Dockerfile) inside OpenShift and pushes `api:latest` to the internal registry.
+- **Build** — Binary Docker-strategy BuildConfig `api` (`oc start-build api --from-dir=. --follow`) builds the multi-stage [Dockerfile](Dockerfile) inside OpenShift and pushes `api:latest` to the internal registry. `--follow` can return while the Build phase is still `Running`, so the deploy script and pipeline task wait for a final phase and fail with the Build description if it is not `Complete`; both also prune completed/failed builder pods before and after every build to keep CRC disk usage in check.
 - **Route** `api` — edge TLS with HTTP → HTTPS redirect. The [Dockerfile](Dockerfile) makes `/app` group-writable (`chgrp -R 0 /app && chmod -R g=u /app`) for OpenShift's arbitrary UID (so `logs/` is writable), and uvicorn runs with `--proxy-headers --forwarded-allow-ips=*` so redirects keep `https://`.
 - **CI (OpenShift Pipelines)** — operator Subscription `openshift-pipelines-operator-rh` (channel `pipelines-1.25`, namespace `openshift-operators`), TektonConfig profile `lite`; the Tekton Pipeline `fastapi-ci` runs git checkout → pytest → binary Docker build → Deployment rollout and `/docs` check.
 - **GitOps (Argo CD)** — community `argocd-operator` Subscription (channel `alpha`), a minimal `ArgoCD` instance in namespace `argocd`, and Application `fastapi-postgres` syncing `openshift/kustomization.yaml` into `fastapi-postgres` with auto-sync, prune and self-heal.
+- **Portainer CE** — Docker Desktop Portainer CE connects to CRC via the Portainer Agent in namespace `portainer` (`portainer/agent.yaml`: `cluster-admin` ServiceAccount, Deployment, headless + NodePort Services) exposed through the **TLS-passthrough** Route `portainer-agent-portainer.apps-crc.testing` (`portainer/route.yaml`). The agent Deployment intentionally has no readiness/liveness probes because it resolves its headless Service during startup (a NotReady pod would leave that Service's DNS record empty). The Portainer manifests are not in `openshift/kustomization.yaml`, so Argo CD does not manage them.
 
 ### CI with OpenShift Pipelines
 
@@ -591,7 +595,7 @@ The Tekton definitions live in [openshift/tekton/](openshift/tekton/):
 | `00-rbac.yaml` | ServiceAccount `tekton-ci` + namespace `admin` RoleBinding |
 | `10-git-clone-task.yaml` | Shallow clone of the repo into the shared workspace |
 | `20-python-test-task.yaml` | Runs `pytest tests -q` from `api:latest`; installs test dependencies into `/tmp/pytest-deps` |
-| `30-image-build-task.yaml` | Binary Docker build via `BuildConfig/api` (`oc start-build api --from-dir=... --follow`) → ImageStream `api:latest` |
+| `30-image-build-task.yaml` | Binary Docker build via `BuildConfig/api` (`oc start-build api --from-dir=... --follow`) → ImageStream `api:latest`; waits for the Build to reach a final phase and prunes completed/failed builder pods (`<build>-build`) before and after each build to reclaim CRC disk |
 | `40-deploy-task.yaml` | `oc rollout restart` + `rollout status`, then checks `GET /docs` inside the API pod |
 | `50-pipeline.yaml` | Pipeline `fastapi-ci`: git checkout → Python tests → image build → deploy |
 | `60-pipelinerun.yaml` | Sample PipelineRun (512Mi workspace PVC, SA `tekton-ci`) |
@@ -632,7 +636,7 @@ Argo CD is deliberately sized for CRC: single replicas, non-HA, no Dex/SSO, no A
 $OC --context crc-admin get secret argocd-cluster -n argocd -o jsonpath='{.data.admin\.password}' | base64 -d
 ```
 
-[kustomization.yaml](openshift/kustomization.yaml) is the Argo CD source: it renders the nine runtime manifests and intentionally excludes `secret.yml`, `operators/`, `tekton/`, and `argocd/`. [application.yaml](openshift/argocd/application.yaml) syncs that kustomization from `main` into `fastapi-postgres` with auto-sync, pruning and self-heal, ignoring the Deployment's ImageStream-triggered image digest and the `kubectl.kubernetes.io/restartedAt` annotation so Argo CD does not fight the CI build/rollout. Apply the Application after the manifests are pushed to `main`:
+[kustomization.yaml](openshift/kustomization.yaml) is the Argo CD source: it renders the nine runtime manifests and intentionally excludes `secret.yml`, `operators/`, `tekton/`, `argocd/`, and `portainer/`. [application.yaml](openshift/argocd/application.yaml) syncs that kustomization from `main` into `fastapi-postgres` with auto-sync, pruning and self-heal, ignoring the Deployment's ImageStream-triggered image digest and the `kubectl.kubernetes.io/restartedAt` annotation so Argo CD does not fight the CI build/rollout. Apply the Application after the manifests are pushed to `main`:
 
 ```bash
 $OC --context crc-admin apply -f openshift/argocd/application.yaml
@@ -651,7 +655,32 @@ $OC --context crc-admin label namespace fastapi-postgres argocd.argoproj.io/mana
 template annotations (rollout `restartedAt`) and server-defaulted BuildConfig fields;
 otherwise those runtime changes would make the Application loop on self-heal.
 
-`app-secrets` is still created by `./scripts/openshift-deploy.sh apply` (never from Git). After both operators are installed, disabling the OperatorHub catalog sources frees disk/memory on CRC (`OperatorHub.spec.sources[].disabled: true`).
+`app-secrets` is still created by `./scripts/openshift-deploy.sh apply` (never from Git).
+
+After both operators are installed, disable all three OperatorHub catalog sources to free disk/memory on CRC. `OperatorHub.spec.sources` must explicitly list `community-operators`, `certified-operators` and `redhat-operators` with `disabled: true` — omitting a source leaves it enabled by default. OLM resolves Subscriptions per namespace, so disabling the sources breaks resolution of new Subscriptions and reports `ResolutionFailed` for the existing Pipelines Subscription (its `redhat-operators` source is gone). Before installing or upgrading an operator, re-enable `community-operators` (and `redhat-operators` for Pipelines), wait for both CatalogSources to report `READY`, then disable all three again, delete the catalog pods, and let image GC reclaim their index layers.
+
+### Portainer (cluster agent)
+
+Portainer CE running in Docker Desktop (https://localhost:9443) cannot import a kubeconfig, so it manages this cluster through the Portainer Agent in [openshift/portainer/](openshift/portainer/):
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC apply -f openshift/portainer/agent.yaml -f openshift/portainer/route.yaml
+$OC get pods,svc,route -n portainer
+```
+
+`agent.yaml` creates namespace `portainer`, ServiceAccount `portainer-sa-clusteradmin` bound to `cluster-admin`, the agent Deployment (`portainer/agent:2.45.6`, no readiness/liveness probes), a headless Service (`AGENT_CLUSTER_ADDR`) and a NodePort Service. `route.yaml` exposes the agent on `portainer-agent-portainer.apps-crc.testing` as a **passthrough** Route: the agent serves HTTPS on port 9001 with its own certificate, so an edge Route (plain HTTP backend) would not work. The Portainer container resolves the Route host to the host gateway and connects with TLS verification off:
+
+```bash
+docker run -d --name portainer --restart=always \
+  -p 8000:8000 -p 9443:9443 \
+  --add-host portainer-agent-portainer.apps-crc.testing:host-gateway \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "D:\Docker\Portainer:/data" \
+  portainer/portainer-ce:lts
+```
+
+In Portainer add an environment of type **Agent** with URL `portainer-agent-portainer.apps-crc.testing:443` and TLS verification disabled on both sides. The agent uses `portainer-sa-clusteradmin` with `cluster-admin` rights (full cluster access; change Portainer's admin password from the initial setup one). These manifests are not part of [openshift/kustomization.yaml](openshift/kustomization.yaml), so Argo CD does not manage them. Teardown: `$OC delete -f openshift/portainer/agent.yaml -f openshift/portainer/route.yaml`, then remove the environment in Portainer.
 
 ### Deploy
 
@@ -707,13 +736,13 @@ Or run `./scripts/test-openshift.sh` directly — it resolves the Route host via
 
 - **Arbitrary UIDs** — restricted-v2 runs containers as a random UID in group 0; `/app` and `/app/logs` must stay group-writable in the image.
 - **`anyuid` for Postgres** — `postgres:16-alpine` starts as root and drops to `postgres` via `gosu`; the default SCC rejects it.
-- **CRC disk pressure** — the binary build pulls base images and installs dependencies inside the VM. If a build is evicted with `Failed (BuildPodEvicted)`, free space in the CRC VM (for example clear the console downloads cache under `/var/lib/kubelet/pods/*/volumes/kubernetes.io~empty-dir/tmp/download-*`, prune unused images with `crictl rmi --prune`, or enlarge CRC's disk) and rebuild. The build's `--exclude` skips `.git`, `node_modules`, `logs`, test artifacts and deployment folders to keep the upload small. On a 31 GiB CRC disk, also stop the `openshift-console/downloads` deployment from regenerating its ~3.2 GiB emptyDir archive during builds: set Console `managementState: Unmanaged` and scale `deployment/downloads` in `openshift-console` to 0 (the console UI remains available). Wait ~5 minutes for kubelet to clear the `DiskPressure` taint after freeing space. While Console is `Unmanaged`, newly installed plugins are not added to `openshift-console/console-config`; if the **Pipelines** menu is missing, add `pipelines-console-plugin` to `Console.spec.plugins` and the `console-config` ConfigMap (`plugins`, `pluginsOrder`, `i18nNamespaces`), then restart `deployment/console` (or briefly switch Console to `Managed` until the ConfigMap updates).
-- **CRC memory pressure** — the single-node cluster has ~10 GB RAM; keep operator catalogs disabled after installation, Tekton in `lite` profile, and pipeline/Argo CD requests small so TaskRun and Argo CD pods can be scheduled.
+- **CRC disk pressure** — the binary build pulls base images and installs dependencies inside the VM. If a build is evicted with `Failed (BuildPodEvicted)`, free space in the CRC VM (for example clear the console downloads cache under `/var/lib/kubelet/pods/*/volumes/kubernetes.io~empty-dir/tmp/download-*`, prune unused images with `crictl rmi --prune`, or enlarge CRC's disk) and rebuild. The build's `--exclude` skips `.git`, `node_modules`, `logs`, test artifacts and deployment folders to keep the upload small. On a 31 GiB CRC disk, also stop the `openshift-console/downloads` deployment from regenerating its ~3.2 GiB emptyDir archive during builds: set Console `managementState: Unmanaged` and scale `deployment/downloads` in `openshift-console` to 0 (the console UI remains available). Completed builder pods keep multi-GB writable layers (npm/pip caches, build context) until deleted and can trigger `DiskPressure` on the next build: the deploy script and `image-build` Task prune builder pods before and after every build. Builder pods are labeled only `openshift.io/build.name=<build>` (not `buildconfig`), so pruning resolves builds from `buildconfig=api` and deletes `<build>-build` pods. `oc start-build --follow` can return while the Build phase is still `Running`, so both wait for the final Build phase and fail with the build description if it is not `Complete`. Wait ~5 minutes (`eviction-pressure-transition-period`) for kubelet to clear the `DiskPressure` taint after freeing space. While Console is `Unmanaged`, newly installed plugins are not added to `openshift-console/console-config`; if the **Pipelines** menu is missing, add `pipelines-console-plugin` to `Console.spec.plugins` and the `console-config` ConfigMap (`plugins`, `pluginsOrder`, `i18nNamespaces`), then restart `deployment/console` (or briefly switch Console to `Managed` until the ConfigMap updates).
+- **CRC memory pressure** — the single-node cluster has ~10 GB RAM; keep all three OperatorHub catalog sources disabled after installation (re-enable `community-operators` and `redhat-operators` only while OLM resolves an operator install/upgrade, wait for `READY`, then disable all three again and let image GC reclaim their index layers), keep Tekton in `lite` profile, and keep pipeline/Argo CD requests small so TaskRun and Argo CD pods can be scheduled.
 - **Self-signed Route certificate** — use `curl -k`, trust CRC's router CA, or replace the Route certificate for real TLS verification.
 - **First build before first rollout** — the `api` pod stays in `ImagePullBackOff` until `api:latest` exists in the internal registry; this is expected.
 - **Teardown** — `oc delete project fastapi-postgres` removes the namespace, Route, PVC and resources; stop the VM with `crc stop`. The explicit SCC cleanup command is in the runbook.
 
-Full operational details — logs, configuration, Pipelines/Argo CD setup, SCC/disk/memory troubleshooting, secret rotation and teardown — are in [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
+Full operational details — logs, configuration, Pipelines/Argo CD/Portainer setup, SCC/disk/memory troubleshooting, secret rotation and teardown — are in [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
 
 ## Azure Deployment
 

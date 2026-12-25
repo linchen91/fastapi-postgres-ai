@@ -143,15 +143,53 @@ apply_manifests() {
     done
 }
 
+prune_build_pods() {
+    # Builder pods keep multi-GB writable layers (npm/pip caches, build
+    # context) until deleted; on single-node CRC a couple of completed builder
+    # pods can trigger kubelet DiskPressure and block all new pods. Builder
+    # pods are labeled only with openshift.io/build.name=<build>, so resolve
+    # build names from the BuildConfig and delete <build>-build.
+    _builds=$("$OC_BIN" get builds -n "$NS" -l "buildconfig=api" \
+        -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+    for _b in $_builds; do
+        [ -n "$_b" ] || continue
+        "$OC_BIN" delete pod "${_b}-build" -n "$NS" --ignore-not-found >/dev/null 2>&1 || true
+    done
+}
+
 build_image() {
     log "Building API image in OpenShift (binary Docker build from repo root)"
     # Skip local artifacts that would only bloat the upload and are excluded
     # from the Docker build context anyway (.dockerignore).
     _exclude='(^|/)(\.git|\.github|node_modules|logs|\.codegraph|\.pytest_cache|__pycache__|test-results|playwright-report|terraform|helm|k8s|openshift|ansible)(/|$)'
+    prune_build_pods
     "$OC_BIN" start-build api -n "$NS" \
         --from-dir="$ROOT" \
         --exclude="$_exclude" \
         --follow
+    # `--follow` can return while the Build phase is still Running (or after a
+    # build pod was evicted), so wait for the Build object's final phase.
+    _build=$("$OC_BIN" get builds -n "$NS" -l "buildconfig=api" \
+        --sort-by=.metadata.creationTimestamp \
+        -o jsonpath='{.items[-1].metadata.name}')
+    _phase=""
+    _i=0
+    while [ "$_i" -lt 45 ]; do
+        _phase=$("$OC_BIN" get build "$_build" -n "$NS" -o jsonpath='{.status.phase}')
+        case "$_phase" in
+            Complete|Failed|Error|Cancelled) break ;;
+        esac
+        _i=$((_i + 1))
+        sleep 2
+    done
+    echo "Build $_build phase: $_phase"
+    if [ "$_phase" != "Complete" ]; then
+        echo "ERROR: build $_build did not complete (phase=$_phase)" >&2
+        "$OC_BIN" describe build "$_build" -n "$NS" | tail -n 30 >&2 || true
+        prune_build_pods
+        exit 1
+    fi
+    prune_build_pods
 }
 
 wait_rollout() {
