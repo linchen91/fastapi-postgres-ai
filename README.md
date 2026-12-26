@@ -4,20 +4,20 @@ FastAPI REST API with PostgreSQL database using async SQLAlchemy (asyncpg), feat
 
 **Live deployment (OpenShift Local / CRC):** https://api-fastapi-postgres.apps-crc.testing
 ([Swagger UI](https://api-fastapi-postgres.apps-crc.testing/docs) · [OpenShift console](https://console-openshift-console.apps-crc.testing))
-— log in with `admin` / `admin123`. GitOps: [Argo CD](https://argocd-server-argocd.apps-crc.testing) · Cluster management: [Portainer CE](https://localhost:9443) (via Agent). See [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
+— log in with `admin` / `admin123`. GitOps: [Argo CD](https://argocd-server-argocd.apps-crc.testing) · Monitoring: [Grafana](https://grafana-grafana.apps-crc.testing) (`admin` / `admin123`) + [Prometheus](https://prometheus-grafana.apps-crc.testing) · Cluster management: [Portainer CE](https://localhost:9443) (via Agent). See [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
 
 ### Deployments
 
 | Target | URL / access | Entrypoint | Runbook |
 |--------|--------------|------------|---------|
-| **OpenShift Local (CRC)** | https://api-fastapi-postgres.apps-crc.testing · Argo CD: https://argocd-server-argocd.apps-crc.testing · Portainer CE: https://localhost:9443 | `./scripts/openshift-pipeline.sh all` (Tekton CI) | [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md) |
+| **OpenShift Local (CRC)** | https://api-fastapi-postgres.apps-crc.testing · Argo CD: https://argocd-server-argocd.apps-crc.testing · Grafana: https://grafana-grafana.apps-crc.testing · Prometheus: https://prometheus-grafana.apps-crc.testing · Portainer CE: https://localhost:9443 | `./scripts/openshift-pipeline.sh all` (Tekton CI) | [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md) |
 | Azure Container Apps | https://ca-fastapi-ai.jollywave-3dee1d3c.germanywestcentral.azurecontainerapps.io | `./scripts/deploy-azure.sh` | [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md) |
 | AWS (ECS Fargate + RDS) | https://d35rlqsnxkzzzn.cloudfront.net | `./scripts/aws-deploy.sh` | [AWS_RUNBOOK.md](AWS_RUNBOOK.md) |
 | Kubernetes / minikube | NodePort or `kubectl port-forward` | `kubectl apply -f k8s/` (or Terraform/Helm) | [Kubernetes](#kubernetes), [Terraform Deployment](#terraform-deployment) |
 
 ### Tested Web Sites
 
-Last checked: 2026-12-26 from the local machine (`curl`, browser `Accept: text/html`).
+Last checked: 2026-12-27 from the local machine (`curl`, browser `Accept: text/html`).
 
 | Site | URL | Result |
 |------|-----|--------|
@@ -25,6 +25,8 @@ Last checked: 2026-12-26 from the local machine (`curl`, browser `Accept: text/h
 | OpenShift console | https://console-openshift-console.apps-crc.testing | ✅ 200 |
 | OpenShift downloads | https://downloads-openshift-console.apps-crc.testing | ✅ 200 |
 | Argo CD | https://argocd-server-argocd.apps-crc.testing | ✅ 200 (`fastapi-postgres` app `Synced` / `Healthy`) |
+| Grafana | https://grafana-grafana.apps-crc.testing | ✅ 200 (`/api/health` version 12.4.3; login `admin`/`admin123`; Prometheus datasource healthy) |
+| Prometheus | https://prometheus-grafana.apps-crc.testing | ✅ ready; self-scrape target `prometheus` up, query `up` returns `1` through Grafana |
 | Portainer CE (Docker Desktop) | https://localhost:9443 | ✅ 200 |
 | AWS CloudFront (HTTPS) | https://d35rlqsnxkzzzn.cloudfront.net | ✅ 200 at `/` (browser), `/index.html`, `/docs`, `/openapi.json`, `/news`; HTTP redirects to HTTPS |
 | AWS ALB direct (HTTP) | http://fastapi-postgres-ai-prod-alb-1553405536.eu-north-1.elb.amazonaws.com | ✅ 200 |
@@ -202,6 +204,7 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 - **OpenShift Pipelines (Tekton)** — in-cluster CI on CRC: `./scripts/openshift-pipeline.sh all` runs checkout → pytest → Docker image build → rollout. See [CI with OpenShift Pipelines](#ci-with-openshift-pipelines).
 - **Argo CD GitOps** — syncs the runtime manifests in `openshift/` to the `fastapi-postgres` namespace from `main`. See [GitOps with Argo CD](#gitops-with-argocd).
 - **Portainer CE** — manages the CRC cluster through the Portainer Agent in namespace `portainer` (TLS-passthrough Route). See [Portainer (cluster agent)](#portainer-cluster-agent).
+- **Grafana + Prometheus** — monitoring stack in namespace `grafana` (standalone manifests, Prometheus datasource pre-provisioned). See [Grafana + Prometheus](#grafana--prometheus).
 
 ### Microsoft Azure Deployment
 
@@ -269,7 +272,7 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── api-deployment.yml       # API deployment with env from ConfigMap/Secret, health probes
 │   └── api-service.yml          # NodePort service for API (HTTP 8001 + gRPC 50051)
 ├── openshift/             # OpenShift manifests, Tekton CI, Argo CD GitOps
-│   ├── kustomization.yaml # Runtime manifests only (Argo CD source; excludes secret/operators/tekton/argocd/portainer)
+│   ├── kustomization.yaml # Runtime manifests only (Argo CD source; excludes secret/operators/tekton/argocd/portainer/grafana)
 │   ├── configmap.yml      # Non-sensitive config (POSTGRES_HOST=postgres, DB_ECHO=false, ...)
 │   ├── secret.yml         # Placeholder Secret template (script creates app-secrets from .env)
 │   ├── postgres-serviceaccount.yml  # ServiceAccount postgres (bound to anyuid SCC)
@@ -283,7 +286,8 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── operators/         # OperatorHub Subscriptions (OpenShift Pipelines, Argo CD)
 │   ├── tekton/            # Tekton CI: RBAC, git-clone, python-test, image-build, deploy tasks, Pipeline, PipelineRun
 │   ├── argocd/            # Argo CD namespace, minimal ArgoCD CR, GitOps Application
-│   └── portainer/         # Portainer Agent RBAC/Service/Deployment + TLS-passthrough Route
+│   ├── portainer/         # Portainer Agent RBAC/Service/Deployment + TLS-passthrough Route
+│   └── grafana/           # Monitoring namespace: Grafana + Prometheus Deployments/PVCs/Services/Routes, provisioned datasource
 ├── helm/                  # Helm chart deployed by Terraform (mirrors k8s/)
 │   ├── Chart.yaml         # Chart metadata (fastapi-postgres-ai)
 │   ├── values.yaml        # Chart defaults (secrets empty; Terraform overrides)
@@ -338,7 +342,7 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 ├── .dockerignore          # Build exclusions: .env, tfvars/vault/manifests (no secrets in images)
 ├── .gitignore             # Git ignore rules
 ├── AZURE_RUNBOOK.md       # Azure runbook: URLs, resource inventory, CI/CD, costs, redeploy, teardown
-├── OPENSHIFT_RUNBOOK.md   # OpenShift runbook: live URLs, Pipelines CI, Argo CD GitOps, Portainer, deploy/redeploy, SCC/disk notes, verify, teardown
+├── OPENSHIFT_RUNBOOK.md   # OpenShift runbook: live URLs, Pipelines CI, Argo CD GitOps, Portainer, Grafana + Prometheus, deploy/redeploy, SCC/disk notes, verify, teardown
 ├── service.py             # Test service
 └── test.py                # PostgreSQL + vector search test (LangChain + LlamaIndex with OpenRouter)
 ```
@@ -481,7 +485,7 @@ Postgres stores its data on a PVC (`postgres-data`), so the database survives po
 
 ### OpenShift Deployment
 
-OpenShift has its own manifests plus in-cluster CI (OpenShift Pipelines/Tekton), GitOps (Argo CD), and cluster management via Portainer Agent — see [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
+OpenShift has its own manifests plus in-cluster CI (OpenShift Pipelines/Tekton), GitOps (Argo CD), Grafana + Prometheus monitoring, and cluster management via Portainer Agent — see [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
 
 ### Terraform Deployment
 
@@ -615,9 +619,12 @@ The app is deployed to **OpenShift Local (CRC)** (OpenShift 5.0.3, single node `
 | App | https://api-fastapi-postgres.apps-crc.testing |
 | Swagger | https://api-fastapi-postgres.apps-crc.testing/docs |
 | Argo CD | https://argocd-server-argocd.apps-crc.testing |
+| Grafana | https://grafana-grafana.apps-crc.testing |
+| Prometheus | https://prometheus-grafana.apps-crc.testing |
 | Portainer CE | https://localhost:9443 — environment **Agent** `portainer-agent-portainer.apps-crc.testing:443` (TLS skip verify) |
 | OpenShift console | https://console-openshift-console.apps-crc.testing |
 | Login | `admin` / `admin123` (seeded on startup — change `ADMIN_PWD_HASH` in [main.py](main.py)) |
+| Grafana login | `admin` / `admin123` (placeholder in Secret `grafana-admin` in namespace `grafana`) |
 | Argo CD login | `admin` / password from Secret `argocd-cluster` in namespace `argocd` |
 | Project | `fastapi-postgres` |
 | Image | `image-registry.openshift-image-registry.svc:5000/fastapi-postgres/api:latest` (ImageStream `api`, built by BuildConfig `api`) |
@@ -635,6 +642,7 @@ The app is deployed to **OpenShift Local (CRC)** (OpenShift 5.0.3, single node `
 - **CI (OpenShift Pipelines)** — operator Subscription `openshift-pipelines-operator-rh` (channel `pipelines-1.25`, namespace `openshift-operators`), TektonConfig profile `lite`; the Tekton Pipeline `fastapi-ci` runs git checkout → pytest → binary Docker build → Deployment rollout and `/docs` + gRPC smoke checks.
 - **GitOps (Argo CD)** — community `argocd-operator` Subscription (channel `alpha`), a minimal `ArgoCD` instance in namespace `argocd`, and Application `fastapi-postgres` syncing `openshift/kustomization.yaml` into `fastapi-postgres` with auto-sync, prune and self-heal.
 - **Portainer CE** — Docker Desktop Portainer CE connects to CRC via the Portainer Agent in namespace `portainer` (`portainer/agent.yaml`: `cluster-admin` ServiceAccount, Deployment, headless + NodePort Services) exposed through the **TLS-passthrough** Route `portainer-agent-portainer.apps-crc.testing` (`portainer/route.yaml`). The agent Deployment intentionally has no readiness/liveness probes because it resolves its headless Service during startup (a NotReady pod would leave that Service's DNS record empty). The Portainer manifests are not in `openshift/kustomization.yaml`, so Argo CD does not manage them.
+- **Grafana + Prometheus** — standalone monitoring in namespace `grafana` from [openshift/grafana/](openshift/grafana/): Grafana OSS `12.4.3` (UID `472`, `anyuid` SCC, PVC `grafana-data`, edge-TLS Route `grafana-grafana.apps-crc.testing`) and Prometheus `v3.17.0` (UID `65534`, `anyuid` SCC, PVC `prometheus-data`, Route `prometheus-grafana.apps-crc.testing`, ConfigMap `prometheus-config`). Grafana's `Prometheus` datasource is provisioned from ConfigMap `grafana-datasources` (`http://prometheus:9090`); Prometheus currently self-scrapes only. These manifests are excluded from `openshift/kustomization.yaml` (Argo CD manages only `fastapi-postgres`).
 
 ### CI with OpenShift Pipelines
 
@@ -732,6 +740,29 @@ docker run -d --name portainer --restart=always \
 
 In Portainer add an environment of type **Agent** with URL `portainer-agent-portainer.apps-crc.testing:443` and TLS verification disabled on both sides. The agent uses `portainer-sa-clusteradmin` with `cluster-admin` rights (full cluster access; change Portainer's admin password from the initial setup one). These manifests are not part of [openshift/kustomization.yaml](openshift/kustomization.yaml), so Argo CD does not manage them. Teardown: `$OC delete -f openshift/portainer/agent.yaml -f openshift/portainer/route.yaml`, then remove the environment in Portainer.
 
+### Grafana + Prometheus
+
+CRC disables the built-in OpenShift monitoring stack (`openshift-monitoring` has no Prometheus pods), so [openshift/grafana/](openshift/grafana/) deploys Grafana OSS and a small standalone Prometheus into namespace `grafana` (plain manifests, no OperatorHub install):
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC apply -f openshift/grafana/
+$OC adm policy add-scc-to-user anyuid -z grafana -n grafana
+$OC adm policy add-scc-to-user anyuid -z prometheus -n grafana
+$OC rollout status deployment/grafana -n grafana --timeout=180s
+$OC rollout status deployment/prometheus -n grafana --timeout=180s
+$OC get pods,svc,route,pvc -n grafana
+```
+
+| | |
+|---|---|
+| Grafana UI | https://grafana-grafana.apps-crc.testing — `admin` / `admin123` (placeholder Secret `grafana-admin`) |
+| Prometheus UI | https://prometheus-grafana.apps-crc.testing |
+| Datasource | `Prometheus` (`uid: prometheus`, default) → `http://prometheus:9090` |
+| Storage | PVCs `grafana-data` and `prometheus-data` (1Gi each, `Recreate`; Prometheus retention 7d / 512MB) |
+
+`grafana.yaml` also carries the `grafana-datasources` ConfigMap; `prometheus.yaml` carries the `prometheus-config` scrape config (currently only `job_name: prometheus` self-scrape — add `static_configs` targets there and restart the Deployment when exporters or app `/metrics` endpoints exist). Both images run as fixed UIDs (`472` / `65534`) and need the `anyuid` SCC; do not add a `seccompProfile` (this cluster's `anyuid` SCC rejects it), and keep the small `50m`/`64Mi` requests so both fit CRC's ~99% allocated memory requests. Images are pinned small (`grafana/grafana-oss:12.4.3` ~275MB, `prom/prometheus:v3.17.0` ~115MB) to avoid CRC disk-pressure eviction. These manifests are not part of [openshift/kustomization.yaml](openshift/kustomization.yaml), so Argo CD does not manage them. Teardown: `$OC delete project grafana`. Full details (scrape targets, password change, troubleshooting) are in [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
+
 ### Deploy
 
 Prerequisites:
@@ -796,13 +827,14 @@ python scripts/grpc_smoke.py --target 127.0.0.1:50051
 - **Arbitrary UIDs** — restricted-v2 runs containers as a random UID in group 0; `/app` and `/app/logs` must stay group-writable in the image.
 - **`anyuid` for Postgres** — `postgres:16-alpine` starts as root and drops to `postgres` via `gosu`; the default SCC rejects it.
 - **CRC disk pressure** — the binary build pulls base images and installs dependencies inside the VM. If a build is evicted with `Failed (BuildPodEvicted)`, free space in the CRC VM and rebuild: prune unused images (`crictl rmi --prune`), delete rotated `/var/log/kube-apiserver/audit-*.log` files, and temporarily stop the console CLI download archive. On a 31 GiB CRC disk the `openshift-console/downloads` deployment fills a ~3.2 GiB emptyDir as soon as it starts; keep the Console operator **`Managed`** (setting Console `managementState: Unmanaged` does not stop the downloads server reliably and makes `crc start` fail with `console`/`image-registry` unavailable). For a build, temporarily scale `deployment/console-operator` in `openshift-console-operator` and `deployment/downloads` in `openshift-console` to 0, then scale `console-operator` back to 1 afterwards so the operator restores `downloads`. The build's `--exclude` skips `.git`, `node_modules`, `logs`, test artifacts and deployment folders to keep the upload small. Completed builder pods keep multi-GB writable layers (npm/pip caches, build context) until deleted and can trigger `DiskPressure` on the next build: the deploy script and `image-build` Task prune builder pods before and after every build. Builder pods are labeled only `openshift.io/build.name=<build>` (not `buildconfig`), so pruning resolves builds from `buildconfig=api` and deletes `<build>-build` pods. `oc start-build --follow` can return while the Build phase is still `Running`, so both wait for the final Build phase and fail with the build description if it is not `Complete`. Wait ~5 minutes (`eviction-pressure-transition-period`) for kubelet to clear the `DiskPressure` taint after freeing space. Always return Console to `Managed` before `crc stop`/`crc start`; while `Unmanaged`, newly installed plugins are not added to `openshift-console/console-config` (if the **Pipelines** menu is missing, add `pipelines-console-plugin` to `Console.spec.plugins` and the `console-config` ConfigMap `plugins`, `pluginsOrder`, `i18nNamespaces`, then restart `deployment/console`).
-- **CRC memory pressure** — the single-node cluster has ~10 GB RAM; keep all three OperatorHub catalog sources disabled after installation (re-enable `community-operators` and `redhat-operators` only while OLM resolves an operator install/upgrade, wait for `READY`, then disable all three again and let image GC reclaim their index layers), keep Tekton in `lite` profile, and keep pipeline/Argo CD requests small so TaskRun and Argo CD pods can be scheduled.
+- **CRC memory pressure** — the single-node cluster has ~10 GB RAM; keep all three OperatorHub catalog sources disabled after installation (re-enable `community-operators` and `redhat-operators` only while OLM resolves an operator install/upgrade, wait for `READY`, then disable all three again and let image GC reclaim their index layers), keep Tekton in `lite` profile, and keep pipeline/Argo CD requests small so TaskRun and Argo CD pods can be scheduled. Grafana/Prometheus request only `50m` CPU / `64Mi` memory (limits `500m` / `512Mi`) for the same reason — with larger requests Prometheus stays `Pending: Insufficient memory` on CRC.
+- **Grafana/Prometheus SCC and image size** — both run as fixed UIDs (`472` / `65534`) and need `anyuid`; adding a pod `seccompProfile` makes the ReplicaSet fail with `seccomp may not be set` under this cluster's `anyuid` SCC. Avoid Grafana 13 (~1.1GB image) on CRC's 31 GiB disk; `grafana/grafana-oss:12.4.3` is ~275MB and `prom/prometheus:v3.17.0` ~115MB.
 - **Self-signed Route certificate** — use `curl -k`, trust CRC's router CA, or replace the Route certificate for real TLS verification.
 - **gRPC is internal-only** — the edge TLS Route serves HTTP and does not route HTTP/2 gRPC; use Service `api:50051` in-cluster (`api.fastapi-postgres.svc.cluster.local:50051`), `oc exec`, or `oc port-forward`. External gRPC would need a separate passthrough/re-encrypt Route plus TLS in the app. Keep one API worker/replica while events are in-memory per process.
 - **First build before first rollout** — the `api` pod stays in `ImagePullBackOff` until `api:latest` exists in the internal registry; this is expected.
 - **Teardown** — `oc delete project fastapi-postgres` removes the namespace, Route, PVC and resources; stop the VM with `crc stop`. The explicit SCC cleanup command is in the runbook.
 
-Full operational details — logs, configuration, Pipelines/Argo CD/Portainer setup, SCC/disk/memory troubleshooting, secret rotation and teardown — are in [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
+Full operational details — logs, configuration, Pipelines/Argo CD/Portainer/Grafana/Prometheus setup, SCC/disk/memory troubleshooting, secret rotation and teardown — are in [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
 
 ## Azure Deployment
 

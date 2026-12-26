@@ -349,6 +349,79 @@ during startup, so a NotReady pod would leave that Service's DNS record empty.
 Teardown: `$OC delete -f openshift/portainer/agent.yaml -f openshift/portainer/route.yaml`, then
 remove the environment in Portainer.
 
+## Grafana + Prometheus
+
+Grafana OSS and a standalone Prometheus run in their own `grafana` namespace from plain manifests in
+[openshift/grafana/](openshift/grafana/) (no OperatorHub install, so the catalog sources can stay
+disabled on CRC). CRC disables the built-in OpenShift monitoring stack (`openshift-monitoring` has no
+Prometheus pods), so this Prometheus is the data source for Grafana. Both are excluded from
+[openshift/kustomization.yaml](openshift/kustomization.yaml) — Argo CD manages only the
+`fastapi-postgres` app namespace.
+
+| File | Contents |
+|---|---|
+| `grafana.yaml` | Namespace `grafana`, Grafana ServiceAccount/Secret/PVC/Deployment/Service/Route, and ConfigMap `grafana-datasources` provisioning the Prometheus datasource |
+| `prometheus.yaml` | Prometheus ServiceAccount/ConfigMap (`prometheus.yml` scrape config)/PVC/Deployment/Service/Route |
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC apply -f openshift/grafana/
+$OC adm policy add-scc-to-user anyuid -z grafana -n grafana
+$OC adm policy add-scc-to-user anyuid -z prometheus -n grafana
+$OC rollout status deployment/grafana -n grafana --timeout=180s
+$OC rollout status deployment/prometheus -n grafana --timeout=180s
+$OC get pods,svc,route,pvc -n grafana
+```
+
+The official images run as fixed UIDs (Grafana `472`, Prometheus `65534`), so both ServiceAccounts
+need the `anyuid` SCC (cluster-admin required, same as PostgreSQL). The Deployments set
+`runAsUser`/`fsGroup` and each mounts a 1Gi PVC (`Recreate` strategy): `grafana-data` stores
+dashboards/datasources/users, `prometheus-data` stores the TSDB (7 day / 512MB retention). **Do not add
+a `seccompProfile` to these pods** — this cluster's `anyuid` SCC rejects pods with seccomp settings
+(`seccomp may not be set`) and the ReplicaSet stops creating pods. Images are pinned small
+(`grafana/grafana-oss:12.4.3` ~275MB, `prom/prometheus:v3.17.0` ~115MB); Grafana 13 is ~1.1GB and
+can push CRC into ephemeral-storage eviction. On CRC free space first per the disk-pressure notes
+above before the initial image pull. Both Deployments request only `50m` CPU / `64Mi` memory because
+the CRC node is ~99% allocated on memory requests (Prometheus otherwise stays `Pending:
+Insufficient memory`); their limits still allow bursting to `500m` / `512Mi`.
+
+| | |
+|---|---|
+| **Grafana UI** | https://grafana-grafana.apps-crc.testing |
+| **Prometheus UI** | https://prometheus-grafana.apps-crc.testing |
+| **Grafana login** | `admin` / `admin123` (placeholder in Secret `grafana-admin` — change it for anything other than local CRC) |
+| **Datasource** | Provisioned `Prometheus` (`uid: prometheus`, default) → `http://prometheus:9090` |
+
+`GF_SERVER_ROOT_URL` and both Routes use edge TLS with HTTP → HTTPS redirect, same as the API Route.
+Prometheus currently only self-scrapes (`job_name: prometheus`, target `localhost:9090`) to prove the
+Grafana → Prometheus wiring; add `static_configs` targets in ConfigMap `prometheus-config` (the API has
+no `/metrics` endpoint yet) and roll out the Deployment to apply them:
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC edit configmap prometheus-config -n grafana
+$OC rollout restart deployment/prometheus -n grafana
+```
+
+Grafana's provisioned datasource is read-only from the UI (`editable: true` allows UI edits, but the
+ConfigMap re-applies `datasources.yaml` whenever the pod restarts); add other datasources in the UI,
+they persist in `grafana-data`.
+
+To change the admin password, edit the Secret and restart the Deployment:
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC patch secret grafana-admin -n grafana --type merge \
+  -p '{"stringData":{"admin-password":"NEW_PASSWORD"}}'
+$OC rollout restart deployment/grafana -n grafana
+```
+
+The password env var is only read when Grafana initialises the admin user; if the user already
+exists in the SQLite DB, change the password in the Grafana UI instead.
+
+Teardown: `$OC delete project grafana` (removes both PVCs too; the SCC bindings are namespaced by
+ServiceAccount and go away with the project).
+
 ## Teardown
 
 ```bash

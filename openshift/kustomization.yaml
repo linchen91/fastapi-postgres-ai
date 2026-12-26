@@ -4,6 +4,7 @@
 #   - operators/     (cluster-scoped operator installs need cluster-admin)
 #   - tekton/        (CI resources are applied by scripts/openshift-pipeline.sh)
 #   - argocd/        (Argo CD operator/CR/Application bootstrap, not app workload)
+#   - grafana/       (standalone Grafana in its own grafana namespace, not app workload)
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
