@@ -71,8 +71,8 @@ the end of `all`; `OPENSHIFT_SKIP_SCC=1` skips the SCC binding.
 | ConfigMap | `app-config` | `POSTGRES_HOST=postgres`, `POSTGRES_PORT=5432`, `POSTGRES_DB=dzservice`, `LLM_BASE_URL`, `DB_ECHO=false` |
 | Secret | `app-secrets` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `SECRET_KEY`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_BASE_MODEL`, `TAVILY_API_KEY` — built from `.env`/env by the script |
 | PostgreSQL | Deployment `postgres`, Service `postgres` (ClusterIP:5432), PVC `postgres-data` (1Gi, `Recreate` strategy) | `postgres:16-alpine`, runs under SA `postgres` with `anyuid` SCC |
-| API | Deployment `api`, Service `api` (ClusterIP:8001), BuildConfig/ImageStream `api` | image `image-registry.openshift-image-registry.svc:5000/fastapi-postgres/api:latest`, `imagePullPolicy: Always` |
-| Route | `api` | edge TLS, HTTP → HTTPS redirect, target Service `api` port `http` (8001) |
+| API | Deployment `api`, Service `api` (ClusterIP: HTTP `8001`, gRPC `50051`), BuildConfig/ImageStream `api` | image `image-registry.openshift-image-registry.svc:5000/fastapi-postgres/api:latest`, `imagePullPolicy: Always`; gRPC runs in the same container/process |
+| Route | `api` | edge TLS, HTTP → HTTPS redirect, target Service `api` port `http` (8001); not used for gRPC (internal `api:50051` only) |
 
 The API image is OpenShift-compatible: the Dockerfile runs `chgrp -R 0 /app && chmod -R g=u /app` so an
 arbitrary UID in group 0 can write `logs/`. Uvicorn runs with `--proxy-headers --forwarded-allow-ips=*`,
@@ -94,7 +94,7 @@ The Tekton definitions live in [openshift/tekton/](openshift/tekton/):
 | `10-git-clone-task.yaml` | Shallow clone of the repo into the shared workspace |
 | `20-python-test-task.yaml` | Runs `pytest tests -q` from `api:latest`; installs only pytest into `/tmp/pytest-deps` |
 | `30-image-build-task.yaml` | Binary Docker build via `BuildConfig/api` (`oc start-build api --from-dir=... --follow`) → ImageStream `api:latest`; verifies final Build phase and prunes completed/failed builder pods to reclaim CRC disk |
-| `40-deploy-task.yaml` | `oc rollout restart` + `rollout status`, then checks `GET /docs` inside the API pod |
+| `40-deploy-task.yaml` | `oc rollout restart` + `rollout status`, then checks `GET /docs` and `scripts/grpc_smoke.py` inside the API pod |
 | `50-pipeline.yaml` | Pipeline `fastapi-ci`: git checkout → Python tests → image build → deploy |
 | `60-pipelinerun.yaml` | Sample PipelineRun (512Mi workspace PVC, SA `tekton-ci`) |
 
@@ -186,37 +186,41 @@ CatalogSources to report `READY`, then disable all three again, delete the catal
 GC reclaim their index layers.
 
 **CRC disk pressure during builds:** the `openshift-console/downloads` deployment regenerates
-a ~3.2 GiB archive directory in its emptyDir and can push kubelet past the default
-ephemeral-storage eviction threshold (~4.6 GiB free) while the multi-stage Docker build is
-running. The console UI keeps working without the CLI downloads server; disable it once as
-cluster-admin before running CI on a tight CRC disk:
+a ~3.2 GiB archive directory in its emptyDir as soon as its pod starts, and can push kubelet past
+the default ephemeral-storage eviction threshold (~4.6 GiB free) while the multi-stage Docker build
+is running. The console UI keeps working without the CLI downloads server. Keep the Console
+operator in **`Managed`** state — switching Console to `managementState: Unmanaged` does not keep
+the downloads server down reliably and makes `crc start` fail with `console` and `image-registry`
+reported as unavailable. Instead, temporarily scale the console operator out and let it restore
+the downloads deployment afterwards:
 
 ```bash
 OC=~/.crc/bin/oc/oc
-$OC --context crc-admin patch console.operator.openshift.io cluster --type merge \
-  -p '{"spec":{"managementState":"Unmanaged"}}'
+$OC --context crc-admin scale deployment/console-operator -n openshift-console-operator --replicas=0
 $OC --context crc-admin scale deployment/downloads -n openshift-console --replicas=0
-$OC --context crc-admin delete pod -n openshift-console -l app=downloads --ignore-not-found
+# ... build / rollout ...
+$OC --context crc-admin scale deployment/console-operator -n openshift-console-operator --replicas=1
 ```
 
-Restore it with `managementState: Managed` and `--replicas=1` if disk space allows. Also clear
-any stale `/var/lib/kubelet/pods/*/volumes/kubernetes.io~empty-dir/tmp/download-*` directories.
-Completed builder pods keep several GiB of npm/pip cache layers each; the deploy script and the
-`image-build` Task delete builder pods (`<build>-build`, resolved from `buildconfig=api`) before and
-after every build to prevent a second build from triggering `DiskPressure` again. After freeing space,
-kubelet's `eviction-pressure-transition-period` is 5 minutes, so `DiskPressure`/the scheduling taint
-can linger even though `df` already shows free space — wait for it to clear before rebuilding. The
-`image-build` Task also waits for the Build object to reach a final phase after `oc start-build
---follow` (the command can return while the phase is still `Running`).
+While the operator is down, delete any stale downloads pod (`$OC delete pod -n openshift-console -l
+app=downloads --ignore-not-found`). For extra build headroom, prune unused images with
+`crictl rmi --prune` inside the CRC VM and delete rotated `/var/log/kube-apiserver/audit-*.log`
+files (this does not affect the active `audit.log`). Completed builder pods keep several GiB of
+npm/pip cache layers each; the deploy script and the `image-build` Task delete builder pods
+(`<build>-build`, resolved from `buildconfig=api`) before and after every build to prevent a second
+build from triggering `DiskPressure` again. After freeing space, kubelet's
+`eviction-pressure-transition-period` is 5 minutes, so `DiskPressure`/the scheduling taint can linger
+even though `df` already shows free space — wait for it to clear before rebuilding. The `image-build`
+Task also waits for the Build object to reach a final phase after `oc start-build --follow` (the
+command can return while the phase is still `Running`).
 
-When the Console operator is `Unmanaged`, it does not regenerate the `openshift-console/console-config`
-ConfigMap, so newly installed Console plugins do not show up in the web UI. After installing
-OpenShift Pipelines, make sure `pipelines-console-plugin` is in `Console.spec.plugins` and in that
-ConfigMap under `plugins`, `pluginsOrder`, and `i18nNamespaces` (URL
+If Console is ever left `Unmanaged`, it does not regenerate the `openshift-console/console-config`
+ConfigMap, so newly installed Console plugins do not show up in the web UI and `crc start` may
+fail. Return Console to `Managed` before stopping/starting CRC. After installing OpenShift
+Pipelines, make sure `pipelines-console-plugin` is in `Console.spec.plugins` and in that ConfigMap
+under `plugins`, `pluginsOrder`, and `i18nNamespaces` (URL
 `https://pipelines-console-plugin.openshift-pipelines.svc.cluster.local.:8443/`), then restart
-`deployment/console` in `openshift-console`. Alternatively, briefly set Console back to `Managed`
-until `console-config` includes the plugin, then return it to `Unmanaged` and scale `downloads`
-back to 0.
+`deployment/console` in `openshift-console`.
 
 ## Redeploy (code changes)
 
@@ -263,6 +267,21 @@ that unauthenticated `/events` returns `401`, and a real admin login followed by
 Overrides: `OPENSHIFT_BASE_URL`, `OPENSHIFT_ADMIN_ACCOUNT`, `OPENSHIFT_ADMIN_PASSWORD`,
 `OPENSHIFT_INSECURE=0` (verify TLS), `OPENSHIFT_SMOKE_RETRIES`, `OPENSHIFT_SMOKE_RETRY_DELAY`,
 `OPENSHIFT_SMOKE_TIMEOUT`.
+
+gRPC is cluster-internal on port `50051` (the edge Route is HTTP-only). Run the gRPC smoke test
+inside the API pod or via port-forward:
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC exec deployment/api -n fastapi-postgres -- python scripts/grpc_smoke.py --target 127.0.0.1:50051
+$OC port-forward -n fastapi-postgres svc/api 50051:50051
+python scripts/grpc_smoke.py --target 127.0.0.1:50051
+```
+
+The smoke test verifies unauthenticated rejection, JWT login, authenticated `DeviceService.ListDevices`
+and an `EventService.WatchEvents` snapshot. Keep a single API worker/replica while event state is
+in-memory per process; external gRPC would require a separate passthrough/re-encrypt Route with TLS on
+the gRPC listener.
 
 ## OpenShift-specific notes / pitfalls
 

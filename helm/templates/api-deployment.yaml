@@ -22,7 +22,12 @@ spec:
           imagePullPolicy: {{ .Values.api.imagePullPolicy }}
           ports:
             - containerPort: {{ .Values.api.port }}
+              name: http
+            - containerPort: {{ .Values.api.grpcPort }}
+              name: grpc
           env:
+            - name: GRPC_PORT
+              value: {{ .Values.api.grpcPort | quote }}
             - name: POSTGRES_HOST
               valueFrom:
                 configMapKeyRef:

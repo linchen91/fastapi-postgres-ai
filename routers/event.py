@@ -38,6 +38,7 @@ EVENTS_LOCK = asyncio.Lock()
 class ConnectionManager:
     def __init__(self):
         self.active_connections: list[WebSocket] = []
+        self._subscribers: set[asyncio.Queue] = set()
         self._lock = asyncio.Lock()
 
     async def connect(self, websocket: WebSocket):
@@ -50,6 +51,17 @@ class ConnectionManager:
             if websocket in self.active_connections:
                 self.active_connections.remove(websocket)
 
+    async def subscribe(self) -> asyncio.Queue:
+        """Register an in-process subscriber (used by the gRPC watch stream)."""
+        queue: asyncio.Queue = asyncio.Queue(maxsize=100)
+        async with self._lock:
+            self._subscribers.add(queue)
+        return queue
+
+    async def unsubscribe(self, queue: asyncio.Queue):
+        async with self._lock:
+            self._subscribers.discard(queue)
+
     async def broadcast_json(self, data: Any):
         stale: list[WebSocket] = []
         async with self._lock:
@@ -61,6 +73,20 @@ class ConnectionManager:
             for s in stale:
                 if s in self.active_connections:
                     self.active_connections.remove(s)
+            subscribers = list(self._subscribers)
+        for queue in subscribers:
+            try:
+                queue.put_nowait(data)
+            except asyncio.QueueFull:
+                # Slow watcher: keep the newest event instead of blocking the API.
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    queue.put_nowait(data)
+                except asyncio.QueueFull:
+                    pass
 
 manager = ConnectionManager()
 
@@ -85,8 +111,12 @@ async def get_events(current_user: User = Depends(get_current_user)):
     async with EVENTS_LOCK:
         return list(EVENTS.values())
 
-@router.post('', response_model=EventOut)
-async def add_events(event: EventIn, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def publish_event(event: EventIn, db: AsyncSession) -> EventOut:
+    """Update event state, broadcast to WebSocket/gRPC watchers and sync device status.
+
+    Shared by the REST endpoint and EventService.PublishEvent so both transports
+    see the same in-memory event state and streams.
+    """
     out = EventOut(
         deviceid = event.deviceid.strip(),
         devicename = event.devicename.strip(),
@@ -113,6 +143,10 @@ async def add_events(event: EventIn, current_user: User = Depends(get_current_us
         await db.rollback()
 
     return out
+
+@router.post('', response_model=EventOut)
+async def add_events(event: EventIn, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await publish_event(event, db)
 
 async def _validate_ws_token(token: str, db: AsyncSession) -> User:
     try:

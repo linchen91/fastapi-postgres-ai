@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+package fastapi_postgres.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Device CRUD. Requires `authorization: Bearer <jwt>` metadata.
+service DeviceService {
+  rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
+  rpc GetDevice(GetDeviceRequest) returns (Device);
+  rpc CreateDevice(CreateDeviceRequest) returns (Device);
+  rpc UpdateDevice(UpdateDeviceRequest) returns (Device);
+  rpc DeleteDevice(DeleteDeviceRequest) returns (DeleteDeviceResponse);
+}
+
+message Device {
+  int32 id = 1;
+  string code = 2;
+  optional string name = 3;
+  optional string device_type = 4;
+  optional string params = 5;
+  optional double lat = 6;
+  optional double lng = 7;
+  optional bool is_active = 8;
+  optional string status = 9;
+  google.protobuf.Timestamp created_date = 10;
+  google.protobuf.Timestamp updated_date = 11;
+}
+
+message ListDevicesRequest {
+  // Matches the REST `?user_account=` filter. Empty lists all devices.
+  string user_account = 1;
+}
+
+message ListDevicesResponse {
+  repeated Device devices = 1;
+}
+
+message GetDeviceRequest {
+  int32 device_id = 1;
+}
+
+message CreateDeviceRequest {
+  string code = 1;
+  optional string name = 2;
+  optional string device_type = 3;
+  optional string params = 4;
+  optional double lat = 5;
+  optional double lng = 6;
+  optional bool is_active = 7;
+  optional string status = 8;
+}
+
+message UpdateDeviceRequest {
+  int32 device_id = 1;
+  optional string code = 2;
+  optional string name = 3;
+  optional string device_type = 4;
+  optional string params = 5;
+  optional double lat = 6;
+  optional double lng = 7;
+  optional bool is_active = 8;
+  optional string status = 9;
+}
+
+message DeleteDeviceRequest {
+  int32 device_id = 1;
+}
+
+message DeleteDeviceResponse {
+  string message = 1;
+}

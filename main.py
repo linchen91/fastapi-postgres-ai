@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from api_io_log import ApiIOMiddleware
 from app_logging import setup_backend_logging
 from database import engine, Base, AsyncSessionLocal
+from grpc_api.server import start_grpc_server, stop_grpc_server
 from models.user import User
 # Register all tables on Base.metadata (side-effect imports; must not shadow
 # the router names user/device/role imported above)
@@ -85,8 +86,12 @@ async def lifespan(app: FastAPI):
         await conn.run_sync(Base.metadata.create_all)
     await seed_admin()
     await preload_cache()
-    yield
-    await engine.dispose()
+    await start_grpc_server()
+    try:
+        yield
+    finally:
+        await stop_grpc_server()
+        await engine.dispose()
 
 app = FastAPI(lifespan=lifespan)
 

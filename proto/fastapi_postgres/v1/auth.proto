@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package fastapi_postgres.v1;
+
+// Public (no bearer token required).
+service AuthService {
+  rpc Login(LoginRequest) returns (LoginResponse);
+}
+
+message LoginRequest {
+  string account = 1;
+  string password = 2;
+}
+
+message LoginResponse {
+  string access_token = 1;
+  string token_type = 2;
+}

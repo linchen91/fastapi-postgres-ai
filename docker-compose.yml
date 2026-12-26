@@ -19,6 +19,7 @@ services:
     build: .
     ports:
       - "8001:8001"
+      - "50051:50051"
     environment:
       POSTGRES_HOST: db
       POSTGRES_PORT: 5432

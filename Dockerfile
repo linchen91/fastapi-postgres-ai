@@ -32,7 +32,7 @@ RUN mkdir -p logs
 # Make /app group-writable so the process can write logs/ without a fixed UID.
 RUN chgrp -R 0 /app && chmod -R g=u /app
 
-EXPOSE 8001
+EXPOSE 8001 50051
 
 # --proxy-headers: honour X-Forwarded-Proto from the platform's TLS terminator,
 # otherwise scheme-relative URLs (e.g. slash redirects) come out as http://

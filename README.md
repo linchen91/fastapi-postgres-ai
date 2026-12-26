@@ -118,6 +118,27 @@ The [eventsContext](frontend/src/eventsContext.jsx) provides real-time event upd
 - **Unread indicator** — Sidebar shows a red dot when new events arrive; cleared when the Events page is visited
 - **Ping/keepalive** — Sends `ping` every 30 seconds to prevent connection timeout
 
+### gRPC API (internal)
+
+A `grpc.aio` server runs in the same API process/container as FastAPI on port `50051` (`GRPC_HOST`, `GRPC_PORT`). It starts and stops in the `main.py` lifespan, shares SQLAlchemy models/CRUD, JWT auth and the in-memory event state with REST/WebSocket, and adds no extra pod, proxy or image.
+
+**Initial rollout (Auth + Device + Events):**
+
+| Service | RPCs | Auth |
+|---------|------|------|
+| `fastapi_postgres.v1.AuthService` | `Login` | No |
+| `fastapi_postgres.v1.DeviceService` | `ListDevices`, `GetDevice`, `CreateDevice`, `UpdateDevice`, `DeleteDevice` | Yes |
+| `fastapi_postgres.v1.EventService` | `PublishEvent`, `WatchEvents` (server stream: snapshot then live events) | Yes |
+
+- Protos live in [proto/fastapi_postgres/v1/](proto/fastapi_postgres/v1/); committed Python stubs live in [grpc_api/gen/](grpc_api/gen/). Regenerate them with `pip install grpcio-tools==1.71.0 && python scripts/generate_grpc.py`; `grpcio-tools` is not needed at runtime.
+- Authenticated RPCs use request metadata `authorization: Bearer <jwt>`. `AuthInterceptor` validates the same JWT/user lookup as REST and rejects invalid tokens with `UNAUTHENTICATED`.
+- `EventService` shares `EVENTS`/`ConnectionManager` with [routers/event.py](routers/event.py): events published through either REST or gRPC reach both WebSocket and gRPC watchers.
+- Internal clients connect with plaintext HTTP/2 (h2c): `api.fastapi-postgres.svc.cluster.local:50051` in OpenShift or `127.0.0.1:50051` via Docker Compose / `kubectl port-forward`. Smoke-test a running instance with `python scripts/grpc_smoke.py --target 127.0.0.1:50051`.
+- The React frontend stays on REST + WebSocket/SSE. Browser gRPC would need gRPC-Web/Connect and a proxy, which is intentionally not added.
+- The existing OpenShift edge Route is HTTP-only, so gRPC is cluster-internal for now. External gRPC would need a separate TLS-passthrough/re-encrypt Route and TLS on the listener (optional follow-up).
+- Later phases (AI summary/search, logs and data-analysis streaming) can reuse the same server; data-analysis uploads exceed gRPC's 4 MB default message limit and should use client-streaming chunks if added.
+- Run a single API worker/replica for now: event state is in-memory per process. Scaling out requires shared pub/sub (regardless of transport).
+
 ### News (Traffic Messages)
 
 ![Traffic News](./Traffic_News.png)
@@ -203,6 +224,13 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── traffic.py         # Traffic analysis endpoint (YOLOv8 vehicle detection)
 │   ├── news.py            # Traffic news endpoint (BR.de traffic data + cache)
 │   └── logs.py            # Log viewer endpoints (file list, tail, SSE live stream)
+├── proto/
+│   └── fastapi_postgres/v1/  # gRPC protos: AuthService, DeviceService, EventService
+├── grpc_api/
+│   ├── auth.py            # gRPC JWT interceptor (Bearer metadata) + user ContextVar
+│   ├── services.py        # Auth/Device/Event servicers sharing CRUD and event hub
+│   ├── server.py          # grpc.aio server lifecycle (port 50051, same process/container)
+│   └── gen/               # Committed protoc/grpc_tools stubs
 ├── frontend/              # React + Vite frontend application
 │   ├── src/
 │   │   ├── pages/         # Login, Home, Users, Devices, DevicesMap, Roles, Events, Logs, News, AISearch pages
@@ -222,7 +250,7 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── postgres-deployment.yml  # PostgreSQL 16-alpine deployment (PVC storage, probes)
 │   ├── postgres-service.yml     # ClusterIP service for PostgreSQL
 │   ├── api-deployment.yml       # API deployment with env from ConfigMap/Secret, health probes
-│   └── api-service.yml          # NodePort service for API
+│   └── api-service.yml          # NodePort service for API (HTTP 8001 + gRPC 50051)
 ├── openshift/             # OpenShift manifests, Tekton CI, Argo CD GitOps
 │   ├── kustomization.yaml # Runtime manifests only (Argo CD source; excludes secret/operators/tekton/argocd/portainer)
 │   ├── configmap.yml      # Non-sensitive config (POSTGRES_HOST=postgres, DB_ECHO=false, ...)
@@ -233,7 +261,7 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── api-imagestream.yml      # ImageStream api (internal registry, local lookup)
 │   ├── api-buildconfig.yml      # Binary Docker build of the repo inside OpenShift
 │   ├── api-deployment.yml       # API deployment (internal registry image, probes, ImageStream trigger)
-│   ├── api-service.yml          # ClusterIP service for API (port 8001)
+│   ├── api-service.yml          # ClusterIP service for API (HTTP 8001 + gRPC 50051)
 │   ├── api-route.yml            # Edge-TLS Route with HTTP -> HTTPS redirect
 │   ├── operators/         # OperatorHub Subscriptions (OpenShift Pipelines, Argo CD)
 │   ├── tekton/            # Tekton CI: RBAC, git-clone, python-test, image-build, deploy tasks, Pipeline, PipelineRun
@@ -273,11 +301,14 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── deploy-azure.sh    # build + push + deploy + verify entrypoint (local & CI)
 │   ├── test-openshift.sh  # live OpenShift Route smoke test
 │   ├── openshift-deploy.sh  # OpenShift apply/build/rollout/verify entrypoint (manual path; waits for final Build phase + prunes builder pods)
-│   └── openshift-pipeline.sh  # Tekton CI driver: apply -> run -> wait -> verify
+│   ├── openshift-pipeline.sh  # Tekton CI driver: apply -> run -> wait -> verify
+│   ├── generate_grpc.py   # Regenerate committed gRPC stubs (needs grpcio-tools)
+│   └── grpc_smoke.py      # gRPC smoke test (login, auth, ListDevices, WatchEvents snapshot)
 ├── tests/                 # pytest unit tests (offline)
 │   ├── conftest.py        # sys.path bootstrap for test imports
 │   ├── test_ai_summary.py # OpenRouter retry/backoff + error detail tests
-│   └── test_database_pool.py  # connection pool config tests
+│   ├── test_database_pool.py  # connection pool config tests
+│   └── test_grpc.py       # gRPC auth, Auth/Device/Event servicers and server lifecycle tests
 ├── .gitlab-ci.yml         # GitLab CI/CD (tests on every push; Azure deploy on main)
 ├── bitbucket-pipelines.yml # Bitbucket Pipelines CI (tests on every push; Azure deploy on main)
 ├── logs/                  # Auto-created log directory (YYYY-MM-DD.log files)
@@ -316,6 +347,8 @@ The data analysis backend lives in [routers/data_analysis.py](routers/data_analy
 | `LLM_BASE_MODEL` | - | OpenRouter model identifier, identifier for LangGraph |
 | `TAVILY_API_KEY` | - | Tavily API key for web search (required for LangGraph) |
 | `LLM_BASE_URL` | https://openrouter.ai/api/v1 | LLM API base URL for LangGraph |
+| `GRPC_HOST` | 0.0.0.0 | gRPC listen address (same process as FastAPI) |
+| `GRPC_PORT` | 50051 | gRPC listen port |
 
 Data Analysis uses the same `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_BASE_MODEL` configuration as the other AI features. PostgreSQL connection variables are also used when loading a `.sql` file from the command line; SQL file uploads over HTTP are disabled.
 
@@ -327,7 +360,7 @@ Data Analysis uses the same `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_BASE_MODEL` 
 python main.py
 ```
 
-Starts the FastAPI server on `http://0.0.0.0:8001` with auto-reload.
+Starts the FastAPI server on `http://0.0.0.0:8001` with auto-reload, plus the in-process gRPC server on `0.0.0.0:50051`.
 
 ### Frontend
 
@@ -351,7 +384,7 @@ docker compose up --build
 
 This starts:
 - **db** — PostgreSQL 16 on port `5432`
-- **api** — FastAPI app on port `8001` (serves built frontend from `static/`)
+- **api** — FastAPI app on port `8001` (serves built frontend from `static/`) and gRPC on port `50051`
 
 To run in background:
 
@@ -405,7 +438,7 @@ kubectl scale deployment --all --replicas=0 -n fastapi-postgres
 - **ConfigMap** (`app-config`) — non-sensitive settings (DB host/port/name, LLM base URL)
 - **Secret** (`app-secrets`) — sensitive values (DB credentials, `SECRET_KEY`, API keys)
 - **PostgreSQL** — `postgres:16-alpine` with a `PersistentVolumeClaim` (`postgres-data`, 1Gi) so data survives pod recreation, liveness/readiness probes via `pg_isready`
-- **API** — `fastapi-postgres-ai:latest` (`imagePullPolicy: Never`, expects locally built image), liveness/readiness probes on `/docs`
+- **API** — `fastapi-postgres-ai:latest` (`imagePullPolicy: Never`, expects locally built image), liveness/readiness probes on `/docs`; container/Service additionally expose gRPC on port `50051`.
 
 **API service** type is `NodePort` — access via `<node-ip>:<node-port>` (on minikube: `http://$(minikube ip):<node-port>/docs`, e.g. port `31168`). For `http://localhost:8001` without Compose, run `kubectl port-forward -n fastapi-postgres svc/api 8001:8001` — **only one process may own host port 8001** (Compose container vs port-forward). PostgreSQL uses `ClusterIP` (internal only).
 
@@ -579,10 +612,10 @@ The app is deployed to **OpenShift Local (CRC)** (OpenShift 5.0.3, single node `
 - **ConfigMap** `app-config` — `POSTGRES_HOST=postgres`, `POSTGRES_PORT=5432`, `POSTGRES_DB=dzservice`, `DB_ECHO=false`, `LLM_BASE_URL`.
 - **Secret** `app-secrets` — `POSTGRES_USER`, `POSTGRES_PASSWORD`, `SECRET_KEY`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_BASE_MODEL`, `TAVILY_API_KEY`. Built from `.env`/environment by the deploy script; `openshift/secret.yml` is only a placeholder template and is not applied or committed as a real Secret.
 - **PostgreSQL** — `postgres:16-alpine` Deployment (`Recreate`) under ServiceAccount `postgres` (bound to the `anyuid` SCC), PVC `postgres-data` (1Gi), ClusterIP Service `postgres:5432`, `pg_isready` probes.
-- **API** — Deployment `api` (`Recreate`, 1 replica) using the internal-registry image, ClusterIP Service `api:8001`, env from the ConfigMap/Secret, probes on `/docs`, and an ImageStream trigger annotation so new builds roll out.
+- **API** — Deployment `api` (`Recreate`, 1 replica) using the internal-registry image, ClusterIP Service `api` exposing HTTP `8001` and gRPC `50051`, env from the ConfigMap/Secret, probes on `/docs`, and an ImageStream trigger annotation so new builds roll out.
 - **Build** — Binary Docker-strategy BuildConfig `api` (`oc start-build api --from-dir=. --follow`) builds the multi-stage [Dockerfile](Dockerfile) inside OpenShift and pushes `api:latest` to the internal registry. `--follow` can return while the Build phase is still `Running`, so the deploy script and pipeline task wait for a final phase and fail with the Build description if it is not `Complete`; both also prune completed/failed builder pods before and after every build to keep CRC disk usage in check.
-- **Route** `api` — edge TLS with HTTP → HTTPS redirect. The [Dockerfile](Dockerfile) makes `/app` group-writable (`chgrp -R 0 /app && chmod -R g=u /app`) for OpenShift's arbitrary UID (so `logs/` is writable), and uvicorn runs with `--proxy-headers --forwarded-allow-ips=*` so redirects keep `https://`.
-- **CI (OpenShift Pipelines)** — operator Subscription `openshift-pipelines-operator-rh` (channel `pipelines-1.25`, namespace `openshift-operators`), TektonConfig profile `lite`; the Tekton Pipeline `fastapi-ci` runs git checkout → pytest → binary Docker build → Deployment rollout and `/docs` check.
+- **Route** `api` — edge TLS with HTTP → HTTPS redirect for REST/SPA only; gRPC is served on the internal Service port `50051` (the edge Route cannot carry end-to-end HTTP/2 gRPC). The [Dockerfile](Dockerfile) makes `/app` group-writable (`chgrp -R 0 /app && chmod -R g=u /app`) for OpenShift's arbitrary UID (so `logs/` is writable), and uvicorn runs with `--proxy-headers --forwarded-allow-ips=*` so redirects keep `https://`.
+- **CI (OpenShift Pipelines)** — operator Subscription `openshift-pipelines-operator-rh` (channel `pipelines-1.25`, namespace `openshift-operators`), TektonConfig profile `lite`; the Tekton Pipeline `fastapi-ci` runs git checkout → pytest → binary Docker build → Deployment rollout and `/docs` + gRPC smoke checks.
 - **GitOps (Argo CD)** — community `argocd-operator` Subscription (channel `alpha`), a minimal `ArgoCD` instance in namespace `argocd`, and Application `fastapi-postgres` syncing `openshift/kustomization.yaml` into `fastapi-postgres` with auto-sync, prune and self-heal.
 - **Portainer CE** — Docker Desktop Portainer CE connects to CRC via the Portainer Agent in namespace `portainer` (`portainer/agent.yaml`: `cluster-admin` ServiceAccount, Deployment, headless + NodePort Services) exposed through the **TLS-passthrough** Route `portainer-agent-portainer.apps-crc.testing` (`portainer/route.yaml`). The agent Deployment intentionally has no readiness/liveness probes because it resolves its headless Service during startup (a NotReady pod would leave that Service's DNS record empty). The Portainer manifests are not in `openshift/kustomization.yaml`, so Argo CD does not manage them.
 
@@ -596,7 +629,7 @@ The Tekton definitions live in [openshift/tekton/](openshift/tekton/):
 | `10-git-clone-task.yaml` | Shallow clone of the repo into the shared workspace |
 | `20-python-test-task.yaml` | Runs `pytest tests -q` from `api:latest`; installs test dependencies into `/tmp/pytest-deps` |
 | `30-image-build-task.yaml` | Binary Docker build via `BuildConfig/api` (`oc start-build api --from-dir=... --follow`) → ImageStream `api:latest`; waits for the Build to reach a final phase and prunes completed/failed builder pods (`<build>-build`) before and after each build to reclaim CRC disk |
-| `40-deploy-task.yaml` | `oc rollout restart` + `rollout status`, then checks `GET /docs` inside the API pod |
+| `40-deploy-task.yaml` | `oc rollout restart` + `rollout status`, then checks `GET /docs` and runs `scripts/grpc_smoke.py` inside the API pod |
 | `50-pipeline.yaml` | Pipeline `fastapi-ci`: git checkout → Python tests → image build → deploy |
 | `60-pipelinerun.yaml` | Sample PipelineRun (512Mi workspace PVC, SA `tekton-ci`) |
 
@@ -720,7 +753,7 @@ Or step by step:
 
 ### Redeploy / verify
 
-The preferred code-change path is Tekton CI (`./scripts/openshift-pipeline.sh all`), which rebuilds `api:latest`, restarts the Deployment and waits for `/docs`. Argo CD keeps the runtime manifests in sync with `main` (manual sync is usually unnecessary).
+The preferred code-change path is Tekton CI (`./scripts/openshift-pipeline.sh all`), which rebuilds `api:latest`, restarts the Deployment and waits for `/docs` and the in-pod gRPC smoke test. Argo CD keeps the runtime manifests in sync with `main` (manual sync is usually unnecessary).
 
 Manual path:
 
@@ -732,13 +765,23 @@ Manual path:
 
 Or run `./scripts/test-openshift.sh` directly — it resolves the Route host via `oc` or honours `OPENSHIFT_BASE_URL` and runs 22 HTTP assertions (SPA, runtime config, Swagger/ReDoc/OpenAPI, `/news` variants, https redirect, `/events` 401, admin login, authenticated `/users/`). CRC's Route certificate is self-signed, so the script uses `curl -k` by default (`OPENSHIFT_INSECURE=0` verifies TLS). After changing the Secret, re-run `./scripts/openshift-deploy.sh apply` and restart the API (`oc rollout restart deployment/api -n fastapi-postgres`) — `secretKeyRef` env vars are only read at pod creation.
 
+gRPC is internal to the cluster; verify it inside the API pod or through a port-forward:
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC exec deployment/api -n fastapi-postgres -- python scripts/grpc_smoke.py --target 127.0.0.1:50051
+$OC port-forward -n fastapi-postgres svc/api 50051:50051   # then run locally:
+python scripts/grpc_smoke.py --target 127.0.0.1:50051
+```
+
 ### OpenShift notes / pitfalls
 
 - **Arbitrary UIDs** — restricted-v2 runs containers as a random UID in group 0; `/app` and `/app/logs` must stay group-writable in the image.
 - **`anyuid` for Postgres** — `postgres:16-alpine` starts as root and drops to `postgres` via `gosu`; the default SCC rejects it.
-- **CRC disk pressure** — the binary build pulls base images and installs dependencies inside the VM. If a build is evicted with `Failed (BuildPodEvicted)`, free space in the CRC VM (for example clear the console downloads cache under `/var/lib/kubelet/pods/*/volumes/kubernetes.io~empty-dir/tmp/download-*`, prune unused images with `crictl rmi --prune`, or enlarge CRC's disk) and rebuild. The build's `--exclude` skips `.git`, `node_modules`, `logs`, test artifacts and deployment folders to keep the upload small. On a 31 GiB CRC disk, also stop the `openshift-console/downloads` deployment from regenerating its ~3.2 GiB emptyDir archive during builds: set Console `managementState: Unmanaged` and scale `deployment/downloads` in `openshift-console` to 0 (the console UI remains available). Completed builder pods keep multi-GB writable layers (npm/pip caches, build context) until deleted and can trigger `DiskPressure` on the next build: the deploy script and `image-build` Task prune builder pods before and after every build. Builder pods are labeled only `openshift.io/build.name=<build>` (not `buildconfig`), so pruning resolves builds from `buildconfig=api` and deletes `<build>-build` pods. `oc start-build --follow` can return while the Build phase is still `Running`, so both wait for the final Build phase and fail with the build description if it is not `Complete`. Wait ~5 minutes (`eviction-pressure-transition-period`) for kubelet to clear the `DiskPressure` taint after freeing space. While Console is `Unmanaged`, newly installed plugins are not added to `openshift-console/console-config`; if the **Pipelines** menu is missing, add `pipelines-console-plugin` to `Console.spec.plugins` and the `console-config` ConfigMap (`plugins`, `pluginsOrder`, `i18nNamespaces`), then restart `deployment/console` (or briefly switch Console to `Managed` until the ConfigMap updates).
+- **CRC disk pressure** — the binary build pulls base images and installs dependencies inside the VM. If a build is evicted with `Failed (BuildPodEvicted)`, free space in the CRC VM and rebuild: prune unused images (`crictl rmi --prune`), delete rotated `/var/log/kube-apiserver/audit-*.log` files, and temporarily stop the console CLI download archive. On a 31 GiB CRC disk the `openshift-console/downloads` deployment fills a ~3.2 GiB emptyDir as soon as it starts; keep the Console operator **`Managed`** (setting Console `managementState: Unmanaged` does not stop the downloads server reliably and makes `crc start` fail with `console`/`image-registry` unavailable). For a build, temporarily scale `deployment/console-operator` in `openshift-console-operator` and `deployment/downloads` in `openshift-console` to 0, then scale `console-operator` back to 1 afterwards so the operator restores `downloads`. The build's `--exclude` skips `.git`, `node_modules`, `logs`, test artifacts and deployment folders to keep the upload small. Completed builder pods keep multi-GB writable layers (npm/pip caches, build context) until deleted and can trigger `DiskPressure` on the next build: the deploy script and `image-build` Task prune builder pods before and after every build. Builder pods are labeled only `openshift.io/build.name=<build>` (not `buildconfig`), so pruning resolves builds from `buildconfig=api` and deletes `<build>-build` pods. `oc start-build --follow` can return while the Build phase is still `Running`, so both wait for the final Build phase and fail with the build description if it is not `Complete`. Wait ~5 minutes (`eviction-pressure-transition-period`) for kubelet to clear the `DiskPressure` taint after freeing space. Always return Console to `Managed` before `crc stop`/`crc start`; while `Unmanaged`, newly installed plugins are not added to `openshift-console/console-config` (if the **Pipelines** menu is missing, add `pipelines-console-plugin` to `Console.spec.plugins` and the `console-config` ConfigMap `plugins`, `pluginsOrder`, `i18nNamespaces`, then restart `deployment/console`).
 - **CRC memory pressure** — the single-node cluster has ~10 GB RAM; keep all three OperatorHub catalog sources disabled after installation (re-enable `community-operators` and `redhat-operators` only while OLM resolves an operator install/upgrade, wait for `READY`, then disable all three again and let image GC reclaim their index layers), keep Tekton in `lite` profile, and keep pipeline/Argo CD requests small so TaskRun and Argo CD pods can be scheduled.
 - **Self-signed Route certificate** — use `curl -k`, trust CRC's router CA, or replace the Route certificate for real TLS verification.
+- **gRPC is internal-only** — the edge TLS Route serves HTTP and does not route HTTP/2 gRPC; use Service `api:50051` in-cluster (`api.fastapi-postgres.svc.cluster.local:50051`), `oc exec`, or `oc port-forward`. External gRPC would need a separate passthrough/re-encrypt Route plus TLS in the app. Keep one API worker/replica while events are in-memory per process.
 - **First build before first rollout** — the `api` pod stays in `ImagePullBackOff` until `api:latest` exists in the internal registry; this is expected.
 - **Teardown** — `oc delete project fastapi-postgres` removes the namespace, Route, PVC and resources; stop the VM with `crc stop`. The explicit SCC cleanup command is in the runbook.
 
@@ -1178,6 +1221,10 @@ Endpoints marked as authenticated require a valid JWT token in the `Authorizatio
 | GET | /events | List current events (one per device) |
 | PUT | /events | Add/update an event for a device |
 | WS | /events/ws?token=\<jwt\> | WebSocket for real-time event updates |
+
+### gRPC
+
+See [gRPC API (internal)](#grpc-api-internal). Proto package `fastapi_postgres.v1` exposes `AuthService.Login`, `DeviceService` CRUD and `EventService.PublishEvent`/`WatchEvents` on port `50051` (plaintext h2c internal only). Authenticated RPCs use metadata `authorization: Bearer <jwt>`.
 
 ### AI Summary
 

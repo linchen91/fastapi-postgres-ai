@@ -45,4 +45,6 @@ spec:
         oc rollout status "deployment/$(params.deployment)" --timeout=300s
         oc exec "deployment/$(params.deployment)" -- python -c \
           "import urllib.request; print('GET /docs ->', urllib.request.urlopen('http://127.0.0.1:8001/docs', timeout=10).status)"
+        oc exec "deployment/$(params.deployment)" -- python scripts/grpc_smoke.py \
+          --target 127.0.0.1:50051
         echo "Route: https://$(oc get route api -o jsonpath='{.spec.host}')"

@@ -10,9 +10,13 @@ spec:
   selector:
     app: api
   ports:
-    - port: {{ .Values.api.port }}
+    - name: http
+      port: {{ .Values.api.port }}
       targetPort: {{ .Values.api.port }}
       {{- with .Values.api.service.nodePort }}
       nodePort: {{ . }}
       {{- end }}
+    - name: grpc
+      port: {{ .Values.api.grpcPort }}
+      targetPort: {{ .Values.api.grpcPort }}
   type: {{ .Values.api.service.type }}

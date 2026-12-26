@@ -12,4 +12,7 @@ spec:
     - name: http
       port: 8001
       targetPort: http
+    - name: grpc
+      port: 50051
+      targetPort: grpc
   type: ClusterIP

@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package fastapi_postgres.v1;
+
+// Event publish + streaming watch. Requires `authorization: Bearer <jwt>`
+// metadata. Shares the in-memory event state with the REST/WebSocket API:
+// events published over either transport are delivered to both WebSocket and
+// gRPC watchers.
+service EventService {
+  rpc PublishEvent(PublishEventRequest) returns (Event);
+  rpc WatchEvents(WatchEventsRequest) returns (stream EventStreamMessage);
+}
+
+message Event {
+  string device_id = 1;
+  string device_name = 2;
+  string status = 3;
+  string type = 4;
+  string event_time = 5;
+}
+
+message PublishEventRequest {
+  string device_id = 1;
+  string device_name = 2;
+  string status = 3;
+  string type = 4;
+  optional string event_time = 5;
+}
+
+message WatchEventsRequest {}
+
+message EventSnapshot {
+  repeated Event events = 1;
+}
+
+message EventStreamMessage {
+  oneof kind {
+    EventSnapshot snapshot = 1;
+    Event event = 2;
+  }
+}
