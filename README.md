@@ -15,6 +15,23 @@ FastAPI REST API with PostgreSQL database using async SQLAlchemy (asyncpg), feat
 | AWS (ECS Fargate + RDS) | https://d35rlqsnxkzzzn.cloudfront.net | `./scripts/aws-deploy.sh` | [AWS_RUNBOOK.md](AWS_RUNBOOK.md) |
 | Kubernetes / minikube | NodePort or `kubectl port-forward` | `kubectl apply -f k8s/` (or Terraform/Helm) | [Kubernetes](#kubernetes), [Terraform Deployment](#terraform-deployment) |
 
+### Tested Web Sites
+
+Last checked: 2026-12-26 from the local machine (`curl`, browser `Accept: text/html`).
+
+| Site | URL | Result |
+|------|-----|--------|
+| OpenShift app (React SPA + API) | https://api-fastapi-postgres.apps-crc.testing | ✅ 200 at `/` (browser); `/docs`, `/redoc`, `/openapi.json`, `/news` 200; `/users`, `/roles`, `/devices`, `/events` return 401/307/405 as expected |
+| OpenShift console | https://console-openshift-console.apps-crc.testing | ✅ 200 |
+| OpenShift downloads | https://downloads-openshift-console.apps-crc.testing | ✅ 200 |
+| Argo CD | https://argocd-server-argocd.apps-crc.testing | ✅ 200 (`fastapi-postgres` app `Synced` / `Healthy`) |
+| Portainer CE (Docker Desktop) | https://localhost:9443 | ✅ 200 |
+| AWS CloudFront (HTTPS) | https://d35rlqsnxkzzzn.cloudfront.net | ✅ 200 at `/` (browser), `/index.html`, `/docs`, `/openapi.json`, `/news`; HTTP redirects to HTTPS |
+| AWS ALB direct (HTTP) | http://fastapi-postgres-ai-prod-alb-1553405536.eu-north-1.elb.amazonaws.com | ✅ 200 |
+| Azure Container Apps | https://ca-fastapi-ai.jollywave-3dee1d3c.germanywestcentral.azurecontainerapps.io | ❌ Connection timeout on port 443 at last check — redeploy with `./scripts/deploy-azure.sh` |
+
+> A bare `curl` without `Accept: text/html` receives `404 {"detail":"Not Found"}` at `/` on CRC and CloudFront because [SPAMiddleware](main.py) only serves `index.html` for browser navigations; browsers and `/index.html` get 200.
+
 ### Pages
 
 | Page | Description |
