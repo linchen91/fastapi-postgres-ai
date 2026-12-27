@@ -4,13 +4,13 @@ FastAPI REST API with PostgreSQL database using async SQLAlchemy (asyncpg), feat
 
 **Live deployment (OpenShift Local / CRC):** https://api-fastapi-postgres.apps-crc.testing
 ([Swagger UI](https://api-fastapi-postgres.apps-crc.testing/docs) · [OpenShift console](https://console-openshift-console.apps-crc.testing))
-— log in with `admin` / `admin123`. GitOps: [Argo CD](https://argocd-server-argocd.apps-crc.testing) · Monitoring: [Grafana](https://grafana-grafana.apps-crc.testing) (`admin` / `admin123`) + [Prometheus](https://prometheus-grafana.apps-crc.testing) · Cluster management: [Portainer CE](https://localhost:9443) (via Agent). See [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
+— log in with `admin` / `admin123`. GitOps: [Argo CD](https://argocd-server-argocd.apps-crc.testing) · Monitoring: [Grafana dashboard](https://grafana-grafana.apps-crc.testing/d/prometheus-overview) (`admin` / `admin123`) + [Prometheus](https://prometheus-grafana.apps-crc.testing) · Cluster management: [Portainer CE](https://localhost:9443) (via Agent). See [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
 
 ### Deployments
 
 | Target | URL / access | Entrypoint | Runbook |
 |--------|--------------|------------|---------|
-| **OpenShift Local (CRC)** | https://api-fastapi-postgres.apps-crc.testing · Argo CD: https://argocd-server-argocd.apps-crc.testing · Grafana: https://grafana-grafana.apps-crc.testing · Prometheus: https://prometheus-grafana.apps-crc.testing · Portainer CE: https://localhost:9443 | `./scripts/openshift-pipeline.sh all` (Tekton CI) | [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md) |
+| **OpenShift Local (CRC)** | https://api-fastapi-postgres.apps-crc.testing · Argo CD: https://argocd-server-argocd.apps-crc.testing · Grafana dashboard: https://grafana-grafana.apps-crc.testing/d/prometheus-overview · Prometheus: https://prometheus-grafana.apps-crc.testing · Portainer CE: https://localhost:9443 | `./scripts/openshift-pipeline.sh all` (Tekton CI) | [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md) |
 | Azure Container Apps | https://ca-fastapi-ai.jollywave-3dee1d3c.germanywestcentral.azurecontainerapps.io | `./scripts/deploy-azure.sh` | [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md) |
 | AWS (ECS Fargate + RDS) | https://d35rlqsnxkzzzn.cloudfront.net | `./scripts/aws-deploy.sh` | [AWS_RUNBOOK.md](AWS_RUNBOOK.md) |
 | Kubernetes / minikube | NodePort or `kubectl port-forward` | `kubectl apply -f k8s/` (or Terraform/Helm) | [Kubernetes](#kubernetes), [Terraform Deployment](#terraform-deployment) |
@@ -26,6 +26,7 @@ Last checked: 2026-12-27 from the local machine (`curl`, browser `Accept: text/h
 | OpenShift downloads | https://downloads-openshift-console.apps-crc.testing | ✅ 200 |
 | Argo CD | https://argocd-server-argocd.apps-crc.testing | ✅ 200 (`fastapi-postgres` app `Synced` / `Healthy`) |
 | Grafana | https://grafana-grafana.apps-crc.testing | ✅ 200 (`/api/health` version 12.4.3; login `admin`/`admin123`; Prometheus datasource healthy) |
+| Grafana dashboard | https://grafana-grafana.apps-crc.testing/d/prometheus-overview | ✅ **Prometheus Overview** provisioned in folder `Prometheus` (28 panels, all PromQL queries return data) |
 | Prometheus | https://prometheus-grafana.apps-crc.testing | ✅ ready; self-scrape target `prometheus` up, query `up` returns `1` through Grafana |
 | Portainer CE (Docker Desktop) | https://localhost:9443 | ✅ 200 |
 | AWS CloudFront (HTTPS) | https://d35rlqsnxkzzzn.cloudfront.net | ✅ 200 at `/` (browser), `/index.html`, `/docs`, `/openapi.json`, `/news`; HTTP redirects to HTTPS |
@@ -642,7 +643,7 @@ The app is deployed to **OpenShift Local (CRC)** (OpenShift 5.0.3, single node `
 - **CI (OpenShift Pipelines)** — operator Subscription `openshift-pipelines-operator-rh` (channel `pipelines-1.25`, namespace `openshift-operators`), TektonConfig profile `lite`; the Tekton Pipeline `fastapi-ci` runs git checkout → pytest → binary Docker build → Deployment rollout and `/docs` + gRPC smoke checks.
 - **GitOps (Argo CD)** — community `argocd-operator` Subscription (channel `alpha`), a minimal `ArgoCD` instance in namespace `argocd`, and Application `fastapi-postgres` syncing `openshift/kustomization.yaml` into `fastapi-postgres` with auto-sync, prune and self-heal.
 - **Portainer CE** — Docker Desktop Portainer CE connects to CRC via the Portainer Agent in namespace `portainer` (`portainer/agent.yaml`: `cluster-admin` ServiceAccount, Deployment, headless + NodePort Services) exposed through the **TLS-passthrough** Route `portainer-agent-portainer.apps-crc.testing` (`portainer/route.yaml`). The agent Deployment intentionally has no readiness/liveness probes because it resolves its headless Service during startup (a NotReady pod would leave that Service's DNS record empty). The Portainer manifests are not in `openshift/kustomization.yaml`, so Argo CD does not manage them.
-- **Grafana + Prometheus** — standalone monitoring in namespace `grafana` from [openshift/grafana/](openshift/grafana/): Grafana OSS `12.4.3` (UID `472`, `anyuid` SCC, PVC `grafana-data`, edge-TLS Route `grafana-grafana.apps-crc.testing`) and Prometheus `v3.17.0` (UID `65534`, `anyuid` SCC, PVC `prometheus-data`, Route `prometheus-grafana.apps-crc.testing`, ConfigMap `prometheus-config`). Grafana's `Prometheus` datasource is provisioned from ConfigMap `grafana-datasources` (`http://prometheus:9090`); Prometheus currently self-scrapes only. These manifests are excluded from `openshift/kustomization.yaml` (Argo CD manages only `fastapi-postgres`).
+- **Grafana + Prometheus** — standalone monitoring in namespace `grafana` from [openshift/grafana/](openshift/grafana/): Grafana OSS `12.4.3` (UID `472`, `anyuid` SCC, PVC `grafana-data`, edge-TLS Route `grafana-grafana.apps-crc.testing`) and Prometheus `v3.17.0` (UID `65534`, `anyuid` SCC, PVC `prometheus-data`, Route `prometheus-grafana.apps-crc.testing`, ConfigMap `prometheus-config`). Grafana's `Prometheus` datasource is provisioned from ConfigMap `grafana-datasources` (`http://prometheus:9090`), and dashboard **Prometheus Overview** (`uid: prometheus-overview`) is provisioned from ConfigMap `grafana-dashboards` generated by `openshift/grafana/kustomization.yaml`; Prometheus currently self-scrapes only. Deploy/update with `oc apply -k openshift/grafana/`. These manifests are excluded from `openshift/kustomization.yaml` (Argo CD manages only `fastapi-postgres`).
 
 ### CI with OpenShift Pipelines
 
