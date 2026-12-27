@@ -1,0 +1,17 @@
+# Standalone monitoring stack (not referenced by openshift/kustomization.yaml).
+# Apply with: oc apply -k openshift/grafana/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: grafana
+resources:
+  - grafana.yaml
+  - prometheus.yaml
+generatorOptions:
+  # Keep the stable name expected by the Grafana Deployment volumes; Grafana
+  # reloads provisioned dashboards from the mounted ConfigMap every 30s.
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: grafana-dashboards
+    files:
+      - provider.yaml=dashboards/provider.yaml
+      - prometheus-overview.json=dashboards/prometheus-overview.json
