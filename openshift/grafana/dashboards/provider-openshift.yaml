@@ -1,0 +1,12 @@
+apiVersion: 1
+providers:
+  - name: openshift
+    orgId: 1
+    folder: OpenShift
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards/openshift
+      foldersFromFilesStructure: false

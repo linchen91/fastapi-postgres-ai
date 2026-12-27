@@ -6,6 +6,9 @@ namespace: grafana
 resources:
   - grafana.yaml
   - prometheus.yaml
+  - prometheus-rbac.yaml
+  - node-exporter.yaml
+  - kube-state-metrics.yaml
 generatorOptions:
   # Keep the stable name expected by the Grafana Deployment volumes; Grafana
   # reloads provisioned dashboards from the mounted ConfigMap every 30s.
@@ -15,5 +18,7 @@ configMapGenerator:
     files:
       - provider.yaml=dashboards/provider.yaml
       - provider-apps.yaml=dashboards/provider-apps.yaml
+      - provider-openshift.yaml=dashboards/provider-openshift.yaml
       - prometheus-overview.json=dashboards/prometheus-overview.json
       - fastapi-postgres.json=dashboards/fastapi-postgres.json
+      - openshift-cluster.json=dashboards/openshift-cluster.json

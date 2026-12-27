@@ -1,0 +1,32 @@
+# RBAC for the standalone Prometheus so it can discover the node and scrape
+# kubelet cAdvisor metrics (/metrics/cadvisor) over HTTPS with its SA token.
+# Needed by the `kubelet-cadvisor` job in prometheus.yaml (OpenShift Cluster
+# dashboard pod CPU/memory panels).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: grafana-prometheus-kubelet
+rules:
+  - apiGroups: [""]
+    resources:
+      - nodes
+      - nodes/metrics
+      - nodes/proxy
+    verbs: ["get", "list", "watch"]
+  - nonResourceURLs:
+      - /metrics
+      - /metrics/cadvisor
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: grafana-prometheus-kubelet
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: grafana-prometheus-kubelet
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: grafana

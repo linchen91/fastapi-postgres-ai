@@ -351,20 +351,25 @@ remove the environment in Portainer.
 
 ## Grafana + Prometheus
 
-Grafana OSS and a standalone Prometheus run in their own `grafana` namespace from manifests in
-[openshift/grafana/](openshift/grafana/) (no OperatorHub install, so the catalog sources can stay
-disabled on CRC). CRC disables the built-in OpenShift monitoring stack (`openshift-monitoring` has no
-Prometheus pods), so this Prometheus is the data source for Grafana. Both are excluded from
-[openshift/kustomization.yaml](openshift/kustomization.yaml) — Argo CD manages only the
-`fastapi-postgres` app namespace.
+Grafana OSS, a standalone Prometheus, `node_exporter` and `kube-state-metrics` run in their own
+`grafana` namespace from manifests in [openshift/grafana/](openshift/grafana/) (no OperatorHub install,
+so the catalog sources can stay disabled on CRC). CRC disables the built-in OpenShift monitoring stack
+(`openshift-monitoring` has no Prometheus pods), so this Prometheus is the data source for Grafana.
+These manifests are excluded from [openshift/kustomization.yaml](openshift/kustomization.yaml) —
+Argo CD manages only the `fastapi-postgres` app namespace.
 
 | File | Contents |
 |---|---|
-| `kustomization.yaml` | Applies `grafana.yaml` + `prometheus.yaml` and generates ConfigMap `grafana-dashboards` from `dashboards/` (providers + JSON dashboards; stable name, Grafana reloads it every 30s) |
+| `kustomization.yaml` | Applies `grafana.yaml`, `prometheus.yaml`, `prometheus-rbac.yaml`, `node-exporter.yaml`, `kube-state-metrics.yaml` and generates ConfigMap `grafana-dashboards` from `dashboards/` (providers + JSON dashboards; stable name, Grafana reloads it every 30s) |
 | `grafana.yaml` | Namespace `grafana`, Grafana ServiceAccount/Secret/PVC/Deployment/Service/Route, and ConfigMap `grafana-datasources` provisioning the Prometheus datasource; mounts `grafana-dashboards` providers and JSON files |
-| `prometheus.yaml` | Prometheus ServiceAccount/ConfigMap (`prometheus.yml` scrape config for jobs `prometheus`, `fastapi`, `postgres`)/PVC/Deployment/Service/Route |
+| `prometheus.yaml` | Prometheus ServiceAccount/ConfigMap (`prometheus.yml` scrape config for jobs `prometheus`, `fastapi`, `postgres`, `node-exporter`, `kube-state-metrics`, `kubelet-cadvisor`)/PVC/Deployment/Service/Route |
+| `prometheus-rbac.yaml` | ClusterRole/ClusterRoleBinding granting Prometheus `get/list/watch` on nodes and `get` on `/metrics` and `/metrics/cadvisor` so the `kubelet-cadvisor` job can scrape kubelet over HTTPS with its ServiceAccount token |
+| `node-exporter.yaml` | `node_exporter` DaemonSet + Service (`:9100`): host CPU, memory, load, disk, filesystem (`/var`, `/boot` only) and network metrics via read-only hostPath volumes; `privileged` SCC (`spc_t`) so the filesystem collector can read host `/proc/1/mounts` |
+| `kube-state-metrics.yaml` | `kube-state-metrics` Deployment + Service (`:8080`) and a read-only ClusterRole/ClusterRoleBinding for nodes, pods, namespaces, services, deployments, replicasets, daemonsets, statefulsets, jobs, cronjobs and PVCs |
 | `dashboards/provider.yaml` | Grafana file provisioner loading `/var/lib/grafana/dashboards/prometheus` JSON dashboards into folder `Prometheus` |
 | `dashboards/provider-apps.yaml` | Grafana file provisioner loading `/var/lib/grafana/dashboards/apps` JSON dashboards into folder `Applications` |
+| `dashboards/provider-openshift.yaml` | Grafana file provisioner loading `/var/lib/grafana/dashboards/openshift` JSON dashboards into folder `OpenShift` |
+| `dashboards/openshift-cluster.json` | Provisioned dashboard **OpenShift Cluster** (`uid: openshift-cluster`): node readiness, CPU/memory/disk/allocation stats, CPU by mode, load, memory, filesystem usage, disk/network I/O, pods by phase/namespace, container CPU/memory by namespace and top pods, restarts, pods/deployments/daemonsets/PVC health and node conditions |
 | `dashboards/prometheus-overview.json` | Provisioned dashboard **Prometheus Overview** (`uid: prometheus-overview`): target health, scrape duration/samples, TSDB head series/storage/churn/compactions, HTTP request rate + p95, query-engine duration, process memory/CPU/goroutines/FDs, with a `job` template variable |
 | `dashboards/fastapi-postgres.json` | Provisioned dashboard **FastAPI + PostgreSQL** (`uid: fastapi-postgres`): API target health, requests by route/status, p50/p95/p99 latency, error responses, in-flight requests, scrape health, process memory/CPU/FDs, DB connections/usage/locks, transactions/rows, cache hit ratio, disk reads, temp bytes, deadlocks/conflicts, exporter scrape health; `datname` variable (default `dzservice`) |
 
@@ -382,22 +387,32 @@ OC=~/.crc/bin/oc/oc
 $OC apply -k openshift/grafana/
 $OC adm policy add-scc-to-user anyuid -z grafana -n grafana
 $OC adm policy add-scc-to-user anyuid -z prometheus -n grafana
+$OC adm policy add-scc-to-user privileged -z node-exporter -n grafana
 $OC rollout status deployment/grafana -n grafana --timeout=180s
 $OC rollout status deployment/prometheus -n grafana --timeout=180s
+$OC rollout status deployment/kube-state-metrics -n grafana --timeout=120s
+$OC rollout status daemonset/node-exporter -n grafana --timeout=120s
 $OC get pods,svc,route,pvc -n grafana
 ```
 
 The official images run as fixed UIDs (Grafana `472`, Prometheus `65534`), so both ServiceAccounts
-need the `anyuid` SCC (cluster-admin required, same as PostgreSQL). The Deployments set
-`runAsUser`/`fsGroup` and each mounts a 1Gi PVC (`Recreate` strategy): `grafana-data` stores
-dashboards/datasources/users, `prometheus-data` stores the TSDB (7 day / 512MB retention). **Do not add
-a `seccompProfile` to these pods** — this cluster's `anyuid` SCC rejects pods with seccomp settings
-(`seccomp may not be set`) and the ReplicaSet stops creating pods. Images are pinned small
-(`grafana/grafana-oss:12.4.3` ~275MB, `prom/prometheus:v3.17.0` ~115MB); Grafana 13 is ~1.1GB and
-can push CRC into ephemeral-storage eviction. On CRC free space first per the disk-pressure notes
-above before the initial image pull. Both Deployments request only `50m` CPU / `64Mi` memory because
-the CRC node is ~99% allocated on memory requests (Prometheus otherwise stays `Pending:
-Insufficient memory`); their limits still allow bursting to `500m` / `512Mi`.
+need the `anyuid` SCC (cluster-admin required, same as PostgreSQL). `node-exporter` needs the
+`privileged` SCC: the filesystem collector reads host `/proc/1/mounts`, which SELinux only allows
+from the `spc_t` domain (with `hostmount-anyuid` the collector fails and no `node_filesystem_*`
+series are exported). Its `--collector.filesystem.mount-points-exclude` keeps only `/var` and `/boot`;
+kubelet pod volume mounts and other bind mounts are excluded to avoid thousands of unused series.
+The Grafana and Prometheus Deployments set `runAsUser`/`fsGroup` and each mounts a 1Gi PVC (`Recreate`
+strategy): `grafana-data` stores dashboards/datasources/users, `prometheus-data` stores the TSDB
+(7 day / 512MB retention). **Do not add a `seccompProfile` to these pods** — this cluster's
+`anyuid` SCC rejects pods with seccomp settings (`seccomp may not be set`) and the ReplicaSet stops
+creating pods. Images are pinned small (`grafana/grafana-oss:12.4.3` ~275MB,
+`prom/prometheus:v3.17.0` ~115MB, `prom/node-exporter:v1.8.2`,
+`kube-state-metrics/kube-state-metrics:v2.14.0`); Grafana 13 is ~1.1GB and can push CRC into
+ephemeral-storage eviction. On CRC free space first per the disk-pressure notes above before the
+initial image pull. Grafana/Prometheus request only `50m` CPU / `64Mi` memory (limits `500m` /
+`512Mi`), and node-exporter/kube-state-metrics request `10m` CPU / `8Mi` memory (limits `100m` /
+`128Mi` and `100m` / `256Mi`) because the CRC node is ~99% allocated on memory requests (Prometheus
+otherwise stays `Pending: Insufficient memory`).
 
 | | |
 |---|---|
@@ -405,21 +420,27 @@ Insufficient memory`); their limits still allow bursting to `500m` / `512Mi`.
 | **Prometheus UI** | https://prometheus-grafana.apps-crc.testing |
 | **Grafana login** | `admin` / `admin123` (placeholder in Secret `grafana-admin` — change it for anything other than local CRC) |
 | **Datasource** | Provisioned `Prometheus` (`uid: prometheus`, default) → `http://prometheus:9090` |
-| **Dashboards** | Folder `Applications` → **FastAPI + PostgreSQL** (https://grafana-grafana.apps-crc.testing/d/fastapi-postgres) · folder `Prometheus` → **Prometheus Overview** (https://grafana-grafana.apps-crc.testing/d/prometheus-overview) |
+| **Dashboards** | Folder `OpenShift` → **OpenShift Cluster** (https://grafana-grafana.apps-crc.testing/d/openshift-cluster) · folder `Applications` → **FastAPI + PostgreSQL** (https://grafana-grafana.apps-crc.testing/d/fastapi-postgres) · folder `Prometheus` → **Prometheus Overview** (https://grafana-grafana.apps-crc.testing/d/prometheus-overview) |
 
-Both dashboards and both file providers are provisioned from ConfigMap `grafana-dashboards`
+All three dashboards and all three file providers are provisioned from ConfigMap `grafana-dashboards`
 (generated by `kustomization.yaml`), so edit `dashboards/*.json` / `dashboards/provider*.yaml` in
 Git and re-run `$OC apply -k openshift/grafana/` rather than editing them in the UI. **Prometheus
 Overview** queries filter on its `job` template variable; **FastAPI + PostgreSQL** uses a `datname`
 variable (default `dzservice`, from `pg_database_size_bytes`) and shows the `fastapi` and
-`postgres` jobs with a refresh of 30s.
+`postgres` jobs with a refresh of 30s; **OpenShift Cluster** has no template variables and shows
+node, workload and Kubernetes object metrics with a refresh of 30s.
 
 `GF_SERVER_ROOT_URL` and both Routes use edge TLS with HTTP → HTTPS redirect, same as the API Route.
-ConfigMap `prometheus-config` scrapes three jobs (30s interval): `prometheus` (`localhost:9090`),
-`fastapi` (`api.fastapi-postgres.svc.cluster.local:8001/metrics`, served by `core/metrics.py`) and
-`postgres` (`postgres-exporter.fastapi-postgres.svc.cluster.local:9187/metrics`, from
-`openshift/postgres-exporter.yml`). Add `static_configs` targets in ConfigMap `prometheus-config` and
-roll out the Deployment to apply them:
+ConfigMap `prometheus-config` scrapes six jobs (30s interval):
+- `prometheus` (`localhost:9090`)
+- `fastapi` (`api.fastapi-postgres.svc.cluster.local:8001/metrics`, served by `core/metrics.py`)
+- `postgres` (`postgres-exporter.fastapi-postgres.svc.cluster.local:9187/metrics`, from `openshift/postgres-exporter.yml`)
+- `node-exporter` (`node-exporter.grafana.svc.cluster.local:9100/metrics`, from `node-exporter.yaml`)
+- `kube-state-metrics` (`kube-state-metrics.grafana.svc.cluster.local:8080/metrics`, from `kube-state-metrics.yaml`)
+- `kubelet-cadvisor` (`https://<node>:10250/metrics/cadvisor` via node service discovery with the Prometheus ServiceAccount token and `prometheus-rbac.yaml`; `metric_relabel_configs` keep only `container_cpu_usage_seconds_total` and `container_memory_working_set_bytes` and drop empty/`POD` containers to keep the TSDB small)
+
+Add `static_configs` targets in ConfigMap `prometheus-config` and roll out the Deployment to apply
+them:
 
 ```bash
 OC=~/.crc/bin/oc/oc
@@ -436,10 +457,12 @@ curl -sk -u admin:admin123 \
   'https://grafana-grafana.apps-crc.testing/api/search?type=dash-db'
 ```
 
-New metrics appear in the dashboards' selectors (`fastapi_*`, `pg_*`); the API route label uses route
-templates (`/logs/tail`, `/users/{user_id}`) so cardinality stays bounded. To add another exporter,
-deploy it in `fastapi-postgres`, add a scrape job to `prometheus-config`, and add panels to
-`dashboards/fastapi-postgres.json`.
+New metrics appear in the dashboards' selectors (`fastapi_*`, `pg_*`, `node_*`, `kube_*`,
+`container_*`); the API route label uses route templates (`/logs/tail`, `/users/{user_id}`) so
+cardinality stays bounded. To add another exporter, deploy it in `fastapi-postgres` (or `grafana`),
+add a scrape job to `prometheus-config`, and add panels to the relevant dashboard JSON
+(`dashboards/openshift-cluster.json`, `dashboards/fastapi-postgres.json` or
+`dashboards/prometheus-overview.json`).
 
 Grafana's provisioned datasource is read-only from the UI (`editable: true` allows UI edits, but the
 ConfigMap re-applies `datasources.yaml` whenever the pod restarts); add other datasources in the UI,

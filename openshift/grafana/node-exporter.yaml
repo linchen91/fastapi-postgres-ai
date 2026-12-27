@@ -1,0 +1,120 @@
+# node_exporter DaemonSet for OpenShift node metrics (CPU, memory, disk,
+# filesystem, network, load). Scraped by Prometheus job `node-exporter`
+# (node-exporter.grafana.svc.cluster.local:9100) and rendered in the
+# OpenShift Cluster dashboard.
+#
+# Reads the host /proc, /sys and / via read-only hostPath volumes. The
+# filesystem collector needs to read the host /proc/1/mounts table, which
+# SELinux only allows from the `spc_t` domain, so the `node-exporter`
+# ServiceAccount uses the `privileged` SCC:
+#   oc adm policy add-scc-to-user privileged -z node-exporter -n grafana
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: node-exporter
+  namespace: grafana
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-exporter
+  namespace: grafana
+  labels:
+    app: node-exporter
+spec:
+  selector:
+    matchLabels:
+      app: node-exporter
+  template:
+    metadata:
+      labels:
+        app: node-exporter
+    spec:
+      serviceAccountName: node-exporter
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: node-exporter
+          image: docker.io/prom/node-exporter:v1.8.2
+          imagePullPolicy: IfNotPresent
+          args:
+            - --path.procfs=/host/proc
+            - --path.sysfs=/host/sys
+            - --path.rootfs=/host
+            # Keep only host /var and /boot (exclude pod volumes, tmpfs
+            # mounts and other bind mounts to bound series cardinality).
+            - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|tmp|etc|sysroot|var/lib|var/run|var/mnt|boot/efi)(/.*)?$
+            - --collector.netclass.ignored-devices=^(veth.*)$
+            - --web.listen-address=:9100
+          ports:
+            - name: metrics
+              containerPort: 9100
+          securityContext:
+            # privileged SCC supplies the SELinux spc_t label needed to read
+            # the host /proc/1/mounts table for the filesystem collector.
+            privileged: true
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: proc
+              mountPath: /host/proc
+              readOnly: true
+            - name: sys
+              mountPath: /host/sys
+              readOnly: true
+            - name: root
+              mountPath: /host
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: metrics
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            # CRC is ~99% requested on memory; keep requests tiny.
+            requests:
+              cpu: 10m
+              memory: 8Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+      volumes:
+        - name: proc
+          hostPath:
+            path: /proc
+            type: Directory
+        - name: sys
+          hostPath:
+            path: /sys
+            type: Directory
+        - name: root
+          hostPath:
+            path: /
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: node-exporter
+  namespace: grafana
+  labels:
+    app: node-exporter
+spec:
+  selector:
+    app: node-exporter
+  ports:
+    - name: metrics
+      protocol: TCP
+      port: 9100
+      targetPort: metrics
