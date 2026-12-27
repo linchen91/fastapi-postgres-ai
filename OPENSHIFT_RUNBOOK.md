@@ -149,8 +149,8 @@ Argo CD is deliberately sized for CRC (single replicas, non-HA, no Dex/SSO, no
 ApplicationSet/Notifications, small requests, HTTP server behind an edge TLS Route).
 
 [openshift/kustomization.yaml](openshift/kustomization.yaml) is the Argo CD source: it renders
-the nine runtime manifests and intentionally excludes `secret.yml`, `operators/`, `tekton/`,
-and `argocd/`. `openshift/argocd/application.yaml` syncs that kustomization into
+the ten runtime manifests (including `postgres-exporter.yml`) and intentionally excludes `secret.yml`,
+`operators/`, `tekton/`, `argocd/`, `portainer/`, and `grafana/`. `openshift/argocd/application.yaml` syncs that kustomization into
 `fastapi-postgres` with auto-sync, pruning and self-heal. It ignores the Deployment's
 ImageStream-triggered image digest and the `kubectl.kubernetes.io/restartedAt` annotation so
 Argo CD does not fight the CI build/rollout. Apply the Application after the manifests are
@@ -360,11 +360,22 @@ Prometheus pods), so this Prometheus is the data source for Grafana. Both are ex
 
 | File | Contents |
 |---|---|
-| `kustomization.yaml` | Applies `grafana.yaml` + `prometheus.yaml` and generates ConfigMap `grafana-dashboards` from `dashboards/` (stable name; Grafana reloads it every 30s) |
-| `grafana.yaml` | Namespace `grafana`, Grafana ServiceAccount/Secret/PVC/Deployment/Service/Route, and ConfigMap `grafana-datasources` provisioning the Prometheus datasource |
-| `prometheus.yaml` | Prometheus ServiceAccount/ConfigMap (`prometheus.yml` scrape config)/PVC/Deployment/Service/Route |
-| `dashboards/provider.yaml` | Grafana file provisioner loading JSON dashboards from `/var/lib/grafana/dashboards` into folder `Prometheus` |
+| `kustomization.yaml` | Applies `grafana.yaml` + `prometheus.yaml` and generates ConfigMap `grafana-dashboards` from `dashboards/` (providers + JSON dashboards; stable name, Grafana reloads it every 30s) |
+| `grafana.yaml` | Namespace `grafana`, Grafana ServiceAccount/Secret/PVC/Deployment/Service/Route, and ConfigMap `grafana-datasources` provisioning the Prometheus datasource; mounts `grafana-dashboards` providers and JSON files |
+| `prometheus.yaml` | Prometheus ServiceAccount/ConfigMap (`prometheus.yml` scrape config for jobs `prometheus`, `fastapi`, `postgres`)/PVC/Deployment/Service/Route |
+| `dashboards/provider.yaml` | Grafana file provisioner loading `/var/lib/grafana/dashboards/prometheus` JSON dashboards into folder `Prometheus` |
+| `dashboards/provider-apps.yaml` | Grafana file provisioner loading `/var/lib/grafana/dashboards/apps` JSON dashboards into folder `Applications` |
 | `dashboards/prometheus-overview.json` | Provisioned dashboard **Prometheus Overview** (`uid: prometheus-overview`): target health, scrape duration/samples, TSDB head series/storage/churn/compactions, HTTP request rate + p95, query-engine duration, process memory/CPU/goroutines/FDs, with a `job` template variable |
+| `dashboards/fastapi-postgres.json` | Provisioned dashboard **FastAPI + PostgreSQL** (`uid: fastapi-postgres`): API target health, requests by route/status, p50/p95/p99 latency, error responses, in-flight requests, scrape health, process memory/CPU/FDs, DB connections/usage/locks, transactions/rows, cache hit ratio, disk reads, temp bytes, deadlocks/conflicts, exporter scrape health; `datname` variable (default `dzservice`) |
+
+App-side instrumentation is managed by Argo CD in `fastapi-postgres`: `GET /metrics`
+([core/metrics.py](../core/metrics.py)) exports `fastapi_http_requests_total{method,route,status}`,
+`fastapi_http_request_duration_seconds{method,route}` and `fastapi_http_requests_in_progress`
+using route templates (low cardinality; `/metrics` scrapes are excluded), while
+[openshift/postgres-exporter.yml](../openshift/postgres-exporter.yml) deploys
+`prometheuscommunity/postgres_exporter:v0.21.1` + Service `postgres-exporter:9187` connected to
+`postgres:5432/dzservice` with credentials from `app-secrets`. It is part of
+`openshift/kustomization.yaml` (Argo CD) and `scripts/openshift-deploy.sh`.
 
 ```bash
 OC=~/.crc/bin/oc/oc
@@ -394,23 +405,41 @@ Insufficient memory`); their limits still allow bursting to `500m` / `512Mi`.
 | **Prometheus UI** | https://prometheus-grafana.apps-crc.testing |
 | **Grafana login** | `admin` / `admin123` (placeholder in Secret `grafana-admin` — change it for anything other than local CRC) |
 | **Datasource** | Provisioned `Prometheus` (`uid: prometheus`, default) → `http://prometheus:9090` |
-| **Dashboard** | Grafana → Dashboards → folder `Prometheus` → **Prometheus Overview** (https://grafana-grafana.apps-crc.testing/d/prometheus-overview) |
+| **Dashboards** | Folder `Applications` → **FastAPI + PostgreSQL** (https://grafana-grafana.apps-crc.testing/d/fastapi-postgres) · folder `Prometheus` → **Prometheus Overview** (https://grafana-grafana.apps-crc.testing/d/prometheus-overview) |
 
-The dashboard is provisioned read-only from ConfigMap `grafana-dashboards` (generated by
-`kustomization.yaml`), so edit `dashboards/prometheus-overview.json` in Git and re-run
-`$OC apply -k openshift/grafana/` rather than editing it in the UI. Its queries filter on the `job`
-template variable, so targets added to `prometheus-config` show up automatically.
+Both dashboards and both file providers are provisioned from ConfigMap `grafana-dashboards`
+(generated by `kustomization.yaml`), so edit `dashboards/*.json` / `dashboards/provider*.yaml` in
+Git and re-run `$OC apply -k openshift/grafana/` rather than editing them in the UI. **Prometheus
+Overview** queries filter on its `job` template variable; **FastAPI + PostgreSQL** uses a `datname`
+variable (default `dzservice`, from `pg_database_size_bytes`) and shows the `fastapi` and
+`postgres` jobs with a refresh of 30s.
 
 `GF_SERVER_ROOT_URL` and both Routes use edge TLS with HTTP → HTTPS redirect, same as the API Route.
-Prometheus currently only self-scrapes (`job_name: prometheus`, target `localhost:9090`) to prove the
-Grafana → Prometheus wiring; add `static_configs` targets in ConfigMap `prometheus-config` (the API has
-no `/metrics` endpoint yet) and roll out the Deployment to apply them:
+ConfigMap `prometheus-config` scrapes three jobs (30s interval): `prometheus` (`localhost:9090`),
+`fastapi` (`api.fastapi-postgres.svc.cluster.local:8001/metrics`, served by `core/metrics.py`) and
+`postgres` (`postgres-exporter.fastapi-postgres.svc.cluster.local:9187/metrics`, from
+`openshift/postgres-exporter.yml`). Add `static_configs` targets in ConfigMap `prometheus-config` and
+roll out the Deployment to apply them:
 
 ```bash
 OC=~/.crc/bin/oc/oc
 $OC edit configmap prometheus-config -n grafana
 $OC rollout restart deployment/prometheus -n grafana
 ```
+
+Verify the scrape targets and app dashboard queries:
+
+```bash
+curl -sk https://prometheus-grafana.apps-crc.testing/api/v1/targets \
+  | python -c "import json,sys; [print(t['labels']['job'], t['health']) for t in json.load(sys.stdin)['data']['activeTargets']]"
+curl -sk -u admin:admin123 \
+  'https://grafana-grafana.apps-crc.testing/api/search?type=dash-db'
+```
+
+New metrics appear in the dashboards' selectors (`fastapi_*`, `pg_*`); the API route label uses route
+templates (`/logs/tail`, `/users/{user_id}`) so cardinality stays bounded. To add another exporter,
+deploy it in `fastapi-postgres`, add a scrape job to `prometheus-config`, and add panels to
+`dashboards/fastapi-postgres.json`.
 
 Grafana's provisioned datasource is read-only from the UI (`editable: true` allows UI edits, but the
 ConfigMap re-applies `datasources.yaml` whenever the pod restarts); add other datasources in the UI,

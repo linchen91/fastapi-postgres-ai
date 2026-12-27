@@ -4,6 +4,7 @@ import warnings
 from langchain_core._api.deprecation import LangChainPendingDeprecationWarning
 warnings.filterwarnings("ignore", category=LangChainPendingDeprecationWarning)
 from core.security import get_current_user
+from core.metrics import MetricsMiddleware, metrics_response
 from fastapi.openapi.utils import get_openapi
 from fastapi import FastAPI, Depends, Request
 from sqlalchemy import select
@@ -97,7 +98,9 @@ app = FastAPI(lifespan=lifespan)
 
 app.add_middleware(SPAMiddleware)
 
-app.add_middleware(ApiIOMiddleware, extra_skip_paths={'/logs/stream'})
+app.add_middleware(MetricsMiddleware)
+
+app.add_middleware(ApiIOMiddleware, extra_skip_paths={'/logs/stream', '/metrics'})
 
 app.add_middleware(
     CORSMiddleware,
@@ -118,6 +121,12 @@ app.include_router(data_analysis.router, prefix='/ai', tags=['AI'], dependencies
 app.include_router(traffic.router, prefix='/ai/traffic', tags=['AI'], dependencies=[Depends(get_current_user)])
 app.include_router(news.router, prefix='/news', tags=['News'])
 app.include_router(logs.router, prefix='/logs', tags=['Logs'])
+
+
+@app.get('/metrics', include_in_schema=False)
+async def metrics():
+    return metrics_response()
+
 
 def custom_openapi():
     if app.openapi_schema:

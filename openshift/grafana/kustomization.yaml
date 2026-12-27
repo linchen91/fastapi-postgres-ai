@@ -14,4 +14,6 @@ configMapGenerator:
   - name: grafana-dashboards
     files:
       - provider.yaml=dashboards/provider.yaml
+      - provider-apps.yaml=dashboards/provider-apps.yaml
       - prometheus-overview.json=dashboards/prometheus-overview.json
+      - fastapi-postgres.json=dashboards/fastapi-postgres.json

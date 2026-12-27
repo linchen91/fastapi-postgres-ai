@@ -133,6 +133,7 @@ apply_manifests() {
         postgres-serviceaccount.yml \
         postgres-deployment.yml \
         postgres-service.yml \
+        postgres-exporter.yml \
         api-imagestream.yml \
         api-buildconfig.yml \
         api-deployment.yml \

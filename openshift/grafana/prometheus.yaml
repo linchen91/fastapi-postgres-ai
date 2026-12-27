@@ -31,12 +31,19 @@ data:
       evaluation_interval: 15s
     scrape_configs:
       # Self-scrape proves the server and Grafana datasource are wired up.
-      # Add more static_configs targets here (and roll out the Deployment)
-      # when exporters or app /metrics endpoints exist, e.g.
-      #   - targets: ['api.fastapi-postgres.svc:8001']
       - job_name: prometheus
         static_configs:
           - targets: ['localhost:9090']
+      # FastAPI app /metrics (core/metrics.py) in the fastapi-postgres namespace.
+      - job_name: fastapi
+        metrics_path: /metrics
+        static_configs:
+          - targets: ['api.fastapi-postgres.svc.cluster.local:8001']
+      # postgres_exporter (openshift/postgres-exporter.yml) for the app database.
+      - job_name: postgres
+        metrics_path: /metrics
+        static_configs:
+          - targets: ['postgres-exporter.fastapi-postgres.svc.cluster.local:9187']
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
