@@ -1,0 +1,11 @@
+# Standalone Nagios Core monitoring stack (not referenced by openshift/kustomization.yaml).
+# Apply with: oc apply -k openshift/nagios/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: nagios
+resources:
+  - namespace.yaml
+  - secret.yaml
+  - openshift-rbac.yaml
+  - openshift-monitoring.yaml
+  - nagios.yaml

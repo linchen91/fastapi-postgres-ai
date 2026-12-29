@@ -678,6 +678,138 @@ monitoring RBAC objects are cluster-scoped and must be removed separately:
 $OC delete clusterrole/icinga-openshift-monitor clusterrolebinding/icinga-openshift-monitor
 ```
 
+## Nagios Core (OpenShift monitoring)
+
+A standalone Nagios Core 4.5.15 instance (with Apache/PHP CGIs and monitoring
+plugins 2.5) runs in its own `nagios` namespace from manifests in
+[openshift/nagios/](openshift/nagios/) (no OperatorHub install). These manifests
+are excluded from [openshift/kustomization.yaml](openshift/kustomization.yaml) -
+Argo CD manages only the `fastapi-postgres` app namespace.
+
+| File | Contents |
+|---|---|
+| `kustomization.yaml` | Applies `namespace.yaml`, `secret.yaml`, `openshift-rbac.yaml`, `openshift-monitoring.yaml` and `nagios.yaml` |
+| `namespace.yaml` | Namespace `nagios` + ServiceAccount `nagios` (bound to the `anyuid` SCC) |
+| `secret.yaml` | Placeholder Secret `nagios-secrets` with `NAGIOSADMIN_PASSWORD` (local CRC only) |
+| `openshift-rbac.yaml` | ClusterRole/ClusterRoleBinding `nagios-openshift-monitor`: read-only `get`/`list` on `nodes`, `clusteroperators` and `clusterversions` for the `nagios` ServiceAccount |
+| `openshift-monitoring.yaml` | ConfigMap `nagios-openshift-monitoring`: `openshift.cfg` (host `openshift`, 9 self-monitoring services, commands, contact/contactgroup/timeperiod) and `check_openshift.pl` (Perl `JSON::PP` + `curl`) |
+| `nagios.yaml` | Deployment `nagios` (`docker.io/manios/nagios:4.5.15`, wrapper that configures Apache/`nagios.cfg` then runs the image entrypoint), Service `nagios:80` (target 8080) and edge-TLS Route with HTTP -> HTTPS redirect (`nagios-nagios.apps-crc.testing`) |
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC apply -k openshift/nagios/
+$OC adm policy add-scc-to-user anyuid -z nagios -n nagios
+# SCCs are applied at pod admission: recreate pods created before the binding.
+$OC delete pod --all -n nagios --ignore-not-found
+$OC rollout status deployment/nagios -n nagios --timeout=180s
+$OC get pods,svc,route -n nagios
+```
+
+| | |
+|---|---|
+| **Nagios UI** | https://nagios-nagios.apps-crc.testing/nagios/ |
+| **Nagios login** | `nagiosadmin` / `admin123` (HTTP Basic auth; placeholder `NAGIOSADMIN_PASSWORD` in Secret `nagios-secrets` - change it for anything other than local CRC) |
+| **Monitored host** | Host `openshift`: API `healthz`/`readyz`/`livez`, API certificate expiry, Console/OAuth routes, ClusterOperators, Nodes and ClusterVersion (9 services) |
+| **Storage** | None - `/opt/nagios/etc` and `/opt/nagios/var` are container-local and recreated on pod start (no PVC) |
+
+The `manios/nagios:4.5.15` image runs `runsvdir` as root, managing Apache
+(`httpd`), Nagios and rsyslog; Apache serves the CGIs and the entrypoint
+creates `/opt/nagios/etc/htpasswd.users` from `NAGIOSADMIN_USER` /
+`NAGIOSADMIN_PASS`. ServiceAccount `nagios` must therefore be bound to
+`anyuid` (cluster-admin required) before the pod starts, otherwise admission
+under `restricted-v2` fails. Do not add a `seccompProfile` (this cluster's
+`anyuid` SCC rejects it).
+
+The Deployment overrides the container `command` with a small wrapper that:
+rewrites Apache's `Listen 80` to `Listen 8080` (no privileged port needed);
+deletes the image's default `cfg_file=` lines from `/opt/nagios/etc/nagios.cfg`
+and appends `cfg_file=/opt/nagios-openshift/openshift.cfg`; then `exec`s
+`/usr/local/bin/start_nagios` (the image entrypoint). This prevents the image's
+VM-oriented example checks (`localhost`/printers/switches/Windows) from being
+loaded at all. No PVC is mounted, so status/state/logs are ephemeral and
+`htpasswd.users` is recreated on every pod start. Probes are `tcpSocket` on
+`8080` because Apache Basic auth returns `401` for unauthenticated `/nagios/`.
+After editing ConfigMap `nagios-openshift-monitoring`, restart
+`deployment/nagios` so the new ConfigMap is mounted/read and Nagios reloads it
+(`oc rollout restart deployment/nagios -n nagios`).
+
+`openshift.cfg` mirrors Icinga's OpenShift self-monitoring:
+
+| Service | Check | Result |
+|---|---|---|
+| `OpenShift API healthz` / `readyz` / `livez` | `check_http -H kubernetes.default.svc -S --sni --verify-host -p 443 -u /<endpoint> -e 200` | OK on HTTP 200 |
+| `OpenShift API certificate` | `check_http -H kubernetes.default.svc -S --sni -p 443 -C 30,7` | WARNING below 30 days, CRITICAL below 7 days |
+| `OpenShift Console` | `check_http -I 192.168.127.2 -H console-openshift-console.apps-crc.testing -S --sni --verify-host -u /healthz -e 200` | OK on HTTP 200 |
+| `OpenShift OAuth` | `check_http -I 192.168.127.2 -H oauth-openshift.apps-crc.testing -S --sni --verify-host -u /healthz -e 200` | OK on HTTP 200 |
+| `OpenShift Cluster Operators` | `check_openshift.pl --check cluster-operators` via Kubernetes API (`clusteroperators`) | CRITICAL if any operator is not `Available=True` or is `Degraded=True`; WARNING while `Progressing=True` |
+| `OpenShift Nodes` | `check_openshift.pl --check nodes` via Kubernetes API (`nodes`) | CRITICAL if a node is not `Ready` or reports `DiskPressure`/`MemoryPressure`/`PIDPressure` |
+| `OpenShift Cluster Version` | `check_openshift.pl --check cluster-version` via Kubernetes API (`clusterversions/version`) | CRITICAL if `Available!=True` or `Failing=True`; WARNING while `Progressing=True` |
+
+Nagios requires at least one contact/contactgroup and notification command even
+when notifications are disabled, so `openshift.cfg` defines a no-op
+`nagiosadmin` contact/`admins` contactgroup (`/bin/true` notification commands)
+and disables notifications on the host and all services; alerts are viewed in
+the web UI. The host check uses `/healthz`.
+
+`openshift-rbac.yaml` creates the cluster-scoped `nagios-openshift-monitor`
+ClusterRole and ClusterRoleBinding granting only `get`/`list` on `nodes`,
+`clusteroperators` and `clusterversions` to ServiceAccount `nagios` in namespace
+`nagios`; `check_openshift.pl` reads the token and CA from
+`/var/run/secrets/kubernetes.io/serviceaccount/`. The script needs only
+`/usr/bin/perl` (core `JSON::PP`) and `curl`, both present in the Nagios image.
+Monitoring-plugins 2.5 `check_http` does not support `--ca-cert`, so API checks
+use `-S --sni --verify-host` instead. Console and OAuth checks use the CRC route
+hostnames but connect directly to CRC's apps ingress VIP `192.168.127.2` via
+`-I` (`-H` supplies Host header/SNI), avoiding intermittent CoreDNS upstream
+timeouts to `192.168.127.1:53` for `*.apps-crc.testing`; update the hostnames
+and VIP for another cluster.
+
+Verify the stack and checks:
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC get pods,svc,route -n nagios
+$OC logs deployment/nagios -n nagios --tail=30
+$OC exec -n nagios deploy/nagios -- /opt/nagios/bin/nagios -v /opt/nagios/etc/nagios.cfg
+for check in cluster-operators nodes cluster-version; do
+  $OC exec -n nagios deploy/nagios -- \
+    /usr/bin/perl /opt/nagios-openshift/check_openshift.pl --check "$check"
+done
+# Guest request returns 401; authenticated request returns 200
+curl -sk -o /dev/null -w '%{http_code}\n' https://nagios-nagios.apps-crc.testing/nagios/
+curl -sk -u nagiosadmin:admin123 -o /dev/null -w '%{http_code}\n' \
+  https://nagios-nagios.apps-crc.testing/nagios/
+# Status CGI shows host `openshift` UP and all 9 services OK
+curl -sk -u nagiosadmin:admin123 \
+  'https://nagios-nagios.apps-crc.testing/nagios/cgi-bin/status.cgi?host=all' \
+  | grep -c "statusOK"
+```
+
+`nagios -v` should report `Total Warnings: 0`, `Total Errors: 0`; the status
+CGI should contain 9 `statusOK` cells. The image's rsyslog may log
+`file '/dev/stdout': open error: Symbolic link loop` at startup (from the
+image's `/etc/rsyslog.conf`); it does not affect Nagios, Apache/CGIs or the
+Route.
+
+To change the web login password, update Secret `nagios-secrets`
+(`NAGIOSADMIN_PASSWORD`), restart `deployment/nagios`, and let the entrypoint
+recreate `htpasswd.users` from the new value:
+
+```bash
+$OC patch secret nagios-secrets -n nagios --type merge \
+  -p '{"stringData":{"NAGIOSADMIN_PASSWORD":"NEW_PASSWORD"}}'
+$OC rollout restart deployment/nagios -n nagios
+```
+
+Teardown: `$OC delete project nagios` removes the namespace, Route, Deployment,
+Service and Secret (the SCC binding is namespaced by ServiceAccount and goes
+away with the project). The OpenShift monitoring RBAC objects are
+cluster-scoped and must be removed separately:
+
+```bash
+$OC delete clusterrole/nagios-openshift-monitor clusterrolebinding/nagios-openshift-monitor
+```
+
 ## Teardown
 
 ```bash

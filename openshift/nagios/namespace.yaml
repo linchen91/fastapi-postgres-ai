@@ -1,0 +1,14 @@
+# Nagios Core stack namespace. The manios/nagios image starts as root (runsvdir
+# manages Apache/Nagios/rsyslog, Apache binds the web UI, and the entrypoint
+# creates htpasswd.users), so this ServiceAccount is bound to the `anyuid` SCC
+# (see OPENSHIFT_RUNBOOK.md).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nagios
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nagios
+  namespace: nagios

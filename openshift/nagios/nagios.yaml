@@ -1,0 +1,120 @@
+# Nagios Core web UI and scheduler.
+#
+# The image runs runsvdir (managing Apache httpd, Nagios and rsyslog) as root
+# and stores its config under /opt/nagios/etc, so the ServiceAccount needs the
+# `anyuid` SCC. The image's example VM checks (ping, swap, SSH, HTTP, root
+# partition) are replaced at pod start: the wrapper rewrites Apache's listen
+# port to 8080, drops the image's default cfg_file entries from nagios.cfg and
+# points Nagios only at ConfigMap `nagios-openshift-monitoring` (OpenShift
+# self-monitoring checks) before executing the image entrypoint. State lives in
+# the container filesystem and is recreated on each pod start (no PVC needed,
+# keeping CRC disk usage minimal).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nagios
+  namespace: nagios
+  labels:
+    app: nagios
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: nagios
+  template:
+    metadata:
+      labels:
+        app: nagios
+    spec:
+      serviceAccountName: nagios
+      containers:
+        - name: nagios
+          image: docker.io/manios/nagios:4.5.15
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              sed -i 's/^Listen 80$/Listen 8080/' /etc/apache2/httpd.conf
+              sed -i '/^cfg_file=/d; /^cfg_dir=/d' /opt/nagios/etc/nagios.cfg
+              printf '\ncfg_file=/opt/nagios-openshift/openshift.cfg\n' >> /opt/nagios/etc/nagios.cfg
+              exec /usr/local/bin/start_nagios
+          env:
+            - name: NAGIOSADMIN_USER
+              value: nagiosadmin
+            - name: NAGIOSADMIN_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: nagios-secrets
+                  key: NAGIOSADMIN_PASSWORD
+            - name: TZ
+              value: UTC
+          ports:
+            - containerPort: 8080
+              name: http
+          volumeMounts:
+            - name: openshift-monitoring
+              mountPath: /opt/nagios-openshift
+              readOnly: true
+          # Apache requires Basic auth on /nagios, so probe the TCP listener
+          # instead of expecting an unauthenticated HTTP 2xx/3xx response.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 16Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+      volumes:
+        - name: openshift-monitoring
+          configMap:
+            name: nagios-openshift-monitoring
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nagios
+  namespace: nagios
+  labels:
+    app: nagios
+spec:
+  selector:
+    app: nagios
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: http
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: nagios
+  namespace: nagios
+  labels:
+    app: nagios
+spec:
+  host: nagios-nagios.apps-crc.testing
+  to:
+    kind: Service
+    name: nagios
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None
