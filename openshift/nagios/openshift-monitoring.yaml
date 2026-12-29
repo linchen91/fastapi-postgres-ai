@@ -351,6 +351,40 @@ data:
         check_command                   check_postgres_exporter
         notes                           Requires postgres_exporter /metrics to report pg_up 1 (database reachable).
     }
+
+    ###############################################################################
+    # SERVICE GROUPS
+    ###############################################################################
+
+    define servicegroup {
+        servicegroup_name               openshift-api
+        alias                           OpenShift API
+        members                         openshift,OpenShift API healthz,openshift,OpenShift API readyz,openshift,OpenShift API livez,openshift,OpenShift API certificate
+    }
+
+    define servicegroup {
+        servicegroup_name               openshift-web
+        alias                           OpenShift Web
+        members                         openshift,OpenShift Console,openshift,OpenShift OAuth
+    }
+
+    define servicegroup {
+        servicegroup_name               openshift-cluster
+        alias                           OpenShift Cluster
+        members                         openshift,OpenShift Cluster Operators,openshift,OpenShift Nodes,openshift,OpenShift Cluster Version
+    }
+
+    define servicegroup {
+        servicegroup_name               fastapi
+        alias                           FastAPI
+        members                         fastapi-postgres,FastAPI docs,fastapi-postgres,FastAPI OpenAPI,fastapi-postgres,FastAPI metrics,fastapi-postgres,FastAPI news,fastapi-postgres,FastAPI Route docs
+    }
+
+    define servicegroup {
+        servicegroup_name               postgresql
+        alias                           PostgreSQL
+        members                         fastapi-postgres,PostgreSQL TCP,fastapi-postgres,PostgreSQL exporter
+    }
   check_openshift.pl: |
     #!/usr/bin/perl
     use strict;

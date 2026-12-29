@@ -692,7 +692,7 @@ Argo CD manages only the `fastapi-postgres` app namespace.
 | `namespace.yaml` | Namespace `nagios` + ServiceAccount `nagios` (bound to the `anyuid` SCC) |
 | `secret.yaml` | Placeholder Secret `nagios-secrets` with `NAGIOSADMIN_PASSWORD` (local CRC only) |
 | `openshift-rbac.yaml` | ClusterRole/ClusterRoleBinding `nagios-openshift-monitor`: read-only `get`/`list` on `nodes`, `clusteroperators` and `clusterversions` for the `nagios` ServiceAccount |
-| `openshift-monitoring.yaml` | ConfigMap `nagios-openshift-monitoring`: `openshift.cfg` (hosts `openshift` with 9 self-monitoring services and `fastapi-postgres` with 7 app services, commands, contact/contactgroup/timeperiod) and `check_openshift.pl` (Perl `JSON::PP` + `curl`) |
+| `openshift-monitoring.yaml` | ConfigMap `nagios-openshift-monitoring`: `openshift.cfg` (hosts `openshift` with 9 self-monitoring services and `fastapi-postgres` with 7 app services, 5 service groups, commands, contact/contactgroup/timeperiod) and `check_openshift.pl` (Perl `JSON::PP` + `curl`) |
 | `nagios.yaml` | Deployment `nagios` (`docker.io/manios/nagios:4.5.15`, wrapper that configures Apache/`nagios.cfg` then runs the image entrypoint), Service `nagios:80` (target 8080) and edge-TLS Route with HTTP -> HTTPS redirect (`nagios-nagios.apps-crc.testing`) |
 
 ```bash
@@ -759,6 +759,17 @@ The `fastapi-postgres` host check is `FastAPI docs` (`/docs`). If the exporter
 is down or cannot reach PostgreSQL, `PostgreSQL exporter` alerts even if plain
 TCP on 5432 still connects (that check only covers listener availability).
 
+`openshift.cfg` also defines 5 service groups (shown under **Service Groups**
+in the UI and `status.cgi?servicegroup=all&style=summary`):
+
+| Service group | Members |
+|---|---|
+| `openshift-api` | OpenShift API healthz/readyz/livez and API certificate (4) |
+| `openshift-web` | OpenShift Console and OAuth (2) |
+| `openshift-cluster` | OpenShift Cluster Operators, Nodes and Cluster Version (3) |
+| `fastapi` | FastAPI docs, OpenAPI, metrics, news and Route docs (5) |
+| `postgresql` | PostgreSQL TCP and PostgreSQL exporter (2) |
+
 Nagios requires at least one contact/contactgroup and notification command even
 when notifications are disabled, so `openshift.cfg` defines a no-op
 `nagiosadmin` contact/`admins` contactgroup (`/bin/true` notification commands)
@@ -799,8 +810,11 @@ curl -sk -u nagiosadmin:admin123 \
   | grep -c "statusOK"
 ```
 
-`nagios -v` should report `Total Warnings: 0`, `Total Errors: 0`; the status
-CGI should contain 16 `statusOK` cells. The image's rsyslog may log
+`nagios -v` should report `Checked 2 hosts`, `Checked 16 services`,
+`Checked 5 service groups`, `Total Warnings: 0`, `Total Errors: 0`; the status
+CGI should contain 16 `statusOK` cells, and
+`status.cgi?servicegroup=all&style=summary` should list the 5 service groups
+with all members OK. The image's rsyslog may log
 `file '/dev/stdout': open error: Symbolic link loop` at startup (from the
 image's `/etc/rsyslog.conf`); it does not affect Nagios, Apache/CGIs or the
 Route.
