@@ -1,0 +1,14 @@
+# Icinga stack namespace, shared by Icinga 2, Icinga DB, Icinga Web 2,
+# PostgreSQL and Redis. All component images run as fixed/non-arbitrary UIDs
+# (postgres/redis start as root, icinga2 5665, icingadb 1001, icingaweb2 33),
+# so this ServiceAccount is bound to the `anyuid` SCC (see OPENSHIFT_RUNBOOK.md).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: icinga
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: icinga
+  namespace: icinga

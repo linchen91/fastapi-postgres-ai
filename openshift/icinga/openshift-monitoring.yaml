@@ -1,0 +1,459 @@
+# Icinga checks for OpenShift itself (API health endpoints, API certificate,
+# Console/OAuth routes, ClusterOperators, Nodes and ClusterVersion) plus
+# container-safe replacements for the image's default host/services config.
+#
+# Mounted into the Icinga 2 pod at /opt/icinga-openshift; the Icinga 2 wrapper
+# copies hosts.conf, services.conf and openshift.conf into
+# /data/etc/icinga2/conf.d/ before starting the daemon.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: icinga-openshift-monitoring
+  namespace: icinga
+  labels:
+    app: icinga2
+data:
+  hosts.conf: |
+    /*
+     * Container-safe replacement for the image's example hosts.conf.
+     * The wrapper copies this over /data/etc/icinga2/conf.d/hosts.conf on
+     * every start; the image defaults assume a VM with SSH, Apache and swap.
+     */
+    object Host NodeName {
+      import "generic-host"
+
+      address = "127.0.0.1"
+      address6 = "::1"
+
+      vars.os = "Linux"
+
+      vars.disks["disk"] = {}
+
+      vars.notification["mail"] = {
+        groups = [ "icingaadmins" ]
+      }
+    }
+  services.conf: |
+    /*
+     * Container-safe replacement for the image's example services.conf.
+     * Drops the HTTP, SSH, Swap and disk-partition ("/") checks that cannot
+     * work inside the Icinga 2 container (no port 80/22 listener, no swap,
+     * and "/" is an overlay mount not reported by check_disk). The remaining
+     * checks (ping4/ping6, disk, icinga, load, procs, users) are local to the
+     * container; OpenShift itself is monitored by host "openshift".
+     */
+    apply Service "ping4" {
+      import "generic-service"
+      check_command = "ping4"
+      assign where host.address
+    }
+
+    apply Service "ping6" {
+      import "generic-service"
+      check_command = "ping6"
+      assign where host.address6
+    }
+
+    apply Service for (disk => config in host.vars.disks) {
+      import "generic-service"
+      check_command = "disk"
+      vars += config
+    }
+
+    apply Service "icinga" {
+      import "generic-service"
+      check_command = "icinga"
+      assign where host.name == NodeName
+    }
+
+    apply Service "load" {
+      import "generic-service"
+      check_command = "load"
+      vars.backup_downtime = "02:00-03:00"
+      assign where host.name == NodeName
+    }
+
+    apply Service "procs" {
+      import "generic-service"
+      check_command = "procs"
+      assign where host.name == NodeName
+    }
+
+    apply Service "users" {
+      import "generic-service"
+      check_command = "users"
+      assign where host.name == NodeName
+    }
+  openshift.conf: |
+    object HostGroup "openshift" {
+      display_name = "OpenShift"
+    }
+
+    object Host "openshift" {
+      import "generic-host"
+
+      display_name = "OpenShift Container Platform"
+      notes = "OpenShift API health via kubernetes.default.svc; cluster checks use read-only RBAC."
+      groups = [ "openshift" ]
+
+      /* The host itself is Up while the API /healthz endpoint answers 200. */
+      check_command = "openshift-api-http"
+      vars.openshift_uri = "/healthz"
+      vars.openshift_ssl = true
+      vars.openshift_verify_cert = true
+    }
+
+    object CheckCommand "openshift-api-http" {
+      import "plugin-check-command"
+
+      command = [ PluginDir + "/check_curl" ]
+
+      arguments += {
+        "-H" = "kubernetes.default.svc"
+        "-S" = {
+          set_if = "$openshift_ssl$"
+        }
+        "-p" = "443"
+        "-u" = "$openshift_uri$"
+        "--ca-cert" = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+        "-D" = {
+          set_if = "$openshift_verify_cert$"
+        }
+        "-e" = "200"
+        "-w" = "5"
+        "-c" = "10"
+      }
+    }
+
+    object CheckCommand "openshift-api-cert" {
+      import "plugin-check-command"
+
+      command = [ PluginDir + "/check_curl" ]
+
+      arguments += {
+        "-H" = "kubernetes.default.svc"
+        "-p" = "443"
+        "-C" = "30,7"
+        "--ca-cert" = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+      }
+    }
+
+    object CheckCommand "openshift-route-http" {
+      import "plugin-check-command"
+
+      command = [ PluginDir + "/check_curl" ]
+
+      arguments += {
+        "-H" = "$openshift_route_host$"
+        "-I" = "$openshift_route_ip$"
+        "-S" = {
+          set_if = "$openshift_route_ssl$"
+        }
+        "-p" = "$openshift_route_port$"
+        "-u" = "$openshift_route_uri$"
+        "-e" = "$openshift_route_expect$"
+        "-w" = "5"
+        "-c" = "10"
+      }
+    }
+
+    object CheckCommand "openshift-cluster" {
+      import "plugin-check-command"
+
+      command = [ "/usr/bin/perl", "/opt/icinga-openshift/check_openshift.pl" ]
+
+      arguments += {
+        "--check" = "$openshift_check$"
+      }
+    }
+
+    object Service "OpenShift API healthz" {
+      import "generic-service"
+
+      host_name = "openshift"
+      check_command = "openshift-api-http"
+      vars.openshift_uri = "/healthz"
+      vars.openshift_ssl = true
+      vars.openshift_verify_cert = true
+    }
+
+    object Service "OpenShift API readyz" {
+      import "generic-service"
+
+      host_name = "openshift"
+      check_command = "openshift-api-http"
+      vars.openshift_uri = "/readyz"
+      vars.openshift_ssl = true
+      vars.openshift_verify_cert = true
+    }
+
+    object Service "OpenShift API livez" {
+      import "generic-service"
+
+      host_name = "openshift"
+      check_command = "openshift-api-http"
+      vars.openshift_uri = "/livez"
+      vars.openshift_ssl = true
+      vars.openshift_verify_cert = true
+    }
+
+    object Service "OpenShift API certificate" {
+      import "generic-service"
+
+      host_name = "openshift"
+      check_command = "openshift-api-cert"
+      notes = "Warns below 30 days, critical below 7 days."
+    }
+
+    object Service "OpenShift Console" {
+      import "generic-service"
+
+      host_name = "openshift"
+      check_command = "openshift-route-http"
+      vars.openshift_route_host = "console-openshift-console.apps-crc.testing"
+      /* CRC apps ingress VIP; avoids intermittent upstream DNS timeouts for *.apps-crc.testing. */
+      vars.openshift_route_ip = "192.168.127.2"
+      vars.openshift_route_ssl = true
+      vars.openshift_route_port = "443"
+      vars.openshift_route_uri = "/healthz"
+      vars.openshift_route_expect = "200"
+    }
+
+    object Service "OpenShift OAuth" {
+      import "generic-service"
+
+      host_name = "openshift"
+      check_command = "openshift-route-http"
+      vars.openshift_route_host = "oauth-openshift.apps-crc.testing"
+      /* CRC apps ingress VIP; avoids intermittent upstream DNS timeouts for *.apps-crc.testing. */
+      vars.openshift_route_ip = "192.168.127.2"
+      vars.openshift_route_ssl = true
+      vars.openshift_route_port = "443"
+      vars.openshift_route_uri = "/healthz"
+      vars.openshift_route_expect = "200"
+    }
+
+    object Service "OpenShift Cluster Operators" {
+      import "generic-service"
+
+      host_name = "openshift"
+      check_command = "openshift-cluster"
+      vars.openshift_check = "cluster-operators"
+      notes = "Critical when any ClusterOperator is not Available or is Degraded; warning when Progressing."
+    }
+
+    object Service "OpenShift Nodes" {
+      import "generic-service"
+
+      host_name = "openshift"
+      check_command = "openshift-cluster"
+      vars.openshift_check = "nodes"
+      notes = "Critical when a node is not Ready or reports Disk/Memory/PIDPressure."
+    }
+
+    object Service "OpenShift Cluster Version" {
+      import "generic-service"
+
+      host_name = "openshift"
+      check_command = "openshift-cluster"
+      vars.openshift_check = "cluster-version"
+      notes = "Critical when ClusterVersion is unavailable or failing; warning while Progressing."
+    }
+  check_openshift.pl: |
+    #!/usr/bin/perl
+    use strict;
+    use warnings;
+    use Getopt::Long qw(GetOptions);
+    use JSON::PP qw(decode_json);
+
+    my $API       = 'https://kubernetes.default.svc:443';
+    my $SA_DIR    = '/var/run/secrets/kubernetes.io/serviceaccount';
+    my $TOKEN     = "$SA_DIR/token";
+    my $CA_CERT   = "$SA_DIR/ca.crt";
+    my %EXIT_CODE = (OK => 0, WARNING => 1, CRITICAL => 2, UNKNOWN => 3);
+
+    my $check = '';
+    GetOptions('check=s' => \$check) or finish('UNKNOWN', 'invalid command line options');
+
+    sub finish {
+      my ($state, $message, $perfdata) = @_;
+      $message = $state unless defined $message;
+      $message =~ s/\s+/ /g;
+      print "$state - $message";
+      print " | $perfdata" if defined $perfdata && $perfdata ne '';
+      print "\n";
+      exit $EXIT_CODE{$state};
+    }
+
+    sub slurp {
+      my ($path) = @_;
+      open my $fh, '<', $path or return undef;
+      local $/;
+      my $content = <$fh>;
+      close $fh;
+      return $content;
+    }
+
+    sub api_get {
+      my ($path) = @_;
+      my $token = slurp($TOKEN);
+      return (undef, 'service account token is not readable') unless defined $token;
+      chomp $token;
+
+      my @cmd = (
+        'curl', '-s', '--max-time', '10', '--cacert', $CA_CERT,
+        '-H', "Authorization: Bearer $token", "$API$path"
+      );
+      my $body = '';
+      open my $fh, '-|', @cmd or return (undef, "cannot run curl: $!");
+      { local $/; $body = <$fh> // ''; }
+      my $rc = close $fh;
+      return (undef, "API request failed: $path") unless $rc;
+
+      my $data = eval { decode_json($body) };
+      if ($@ || ref($data) ne 'HASH') {
+        return (undef, "invalid JSON response from $path");
+      }
+      if (($data->{kind} // '') eq 'Status' && ($data->{status} // '') eq 'Failure') {
+        my $detail = $data->{message} // $data->{reason} // 'request failed';
+        $detail =~ s/\s+/ /g;
+        return (undef, "API error for $path: $detail");
+      }
+      return ($data, undef);
+    }
+
+    sub condition_statuses {
+      my ($conditions) = @_;
+      my %status;
+      for my $cond (@{$conditions // []}) {
+        next unless ref($cond) eq 'HASH';
+        my $type = $cond->{type};
+        next unless defined $type;
+        $status{$type} = $cond->{status} // 'Unknown';
+      }
+      return %status;
+    }
+
+    sub join_names {
+      my @names = @_;
+      return '' unless @names;
+      return join(', ', @names) if @names <= 5;
+      return join(', ', @names[0 .. 4]) . ', ...';
+    }
+
+    sub check_cluster_operators {
+      my ($data, $err) = api_get('/apis/config.openshift.io/v1/clusteroperators');
+      finish('UNKNOWN', $err) if $err;
+
+      my $items = $data->{items};
+      finish('UNKNOWN', 'no cluster operators returned') unless ref($items) eq 'ARRAY' && @$items;
+
+      my (@unavailable, @degraded, @progressing);
+      my ($available_count, $degraded_count, $progressing_count) = (0, 0, 0);
+
+      for my $op (@$items) {
+        my $name = $op->{metadata}{name} // 'unknown';
+        my %status = condition_statuses($op->{status}{conditions});
+        my $available = $status{Available} // 'Unknown';
+        my $deg = $status{Degraded} // 'False';
+        my $prog = $status{Progressing} // 'False';
+
+        if ($available eq 'True') {
+          $available_count++;
+        } else {
+          push @unavailable, "$name(Available=$available)";
+        }
+        if ($deg eq 'True') {
+          $degraded_count++;
+          push @degraded, $name;
+        }
+        if ($prog eq 'True') {
+          $progressing_count++;
+          push @progressing, $name;
+        }
+      }
+
+      my $total = scalar @$items;
+      my $perf = "operators=$total available=$available_count degraded=$degraded_count progressing=$progressing_count";
+      my $msg = "$total cluster operators: $available_count available, $degraded_count degraded, $progressing_count progressing";
+      $msg .= '; unavailable: ' . join_names(@unavailable) if @unavailable;
+      $msg .= '; degraded: ' . join_names(@degraded) if @degraded;
+      $msg .= '; progressing: ' . join_names(@progressing) if @progressing;
+
+      finish('CRITICAL', $msg, $perf) if @unavailable || @degraded;
+      finish('WARNING', $msg, $perf) if @progressing;
+      finish('OK', $msg, $perf);
+    }
+
+    sub check_nodes {
+      my ($data, $err) = api_get('/api/v1/nodes');
+      finish('UNKNOWN', $err) if $err;
+
+      my $items = $data->{items};
+      finish('UNKNOWN', 'no nodes returned') unless ref($items) eq 'ARRAY' && @$items;
+
+      my ($ready_count, $notready_count, $pressure_count) = (0, 0, 0);
+      my (@notready, @pressure);
+
+      for my $node (@$items) {
+        my $name = $node->{metadata}{name} // 'unknown';
+        my %status = condition_statuses($node->{status}{conditions});
+        my $ready = $status{Ready} // 'Unknown';
+
+        if ($ready eq 'True') {
+          $ready_count++;
+        } else {
+          $notready_count++;
+          push @notready, "$name(Ready=$ready)";
+        }
+
+        my @bad_pressure;
+        for my $type (qw(MemoryPressure DiskPressure PIDPressure)) {
+          push @bad_pressure, $type if ($status{$type} // 'False') eq 'True';
+        }
+        if (@bad_pressure) {
+          $pressure_count++;
+          push @pressure, "$name(" . join(',', @bad_pressure) . ")";
+        }
+      }
+
+      my $total = $ready_count + $notready_count;
+      my $perf = "nodes=$total ready=$ready_count notready=$notready_count pressure=$pressure_count";
+      my $msg = "$ready_count/$total nodes Ready, $pressure_count with pressure conditions";
+      $msg .= '; not ready: ' . join_names(@notready) if @notready;
+      $msg .= '; pressure: ' . join_names(@pressure) if @pressure;
+
+      finish('CRITICAL', $msg, $perf) if @notready || @pressure;
+      finish('OK', $msg, $perf);
+    }
+
+    sub check_cluster_version {
+      my ($data, $err) = api_get('/apis/config.openshift.io/v1/clusterversions/version');
+      finish('UNKNOWN', $err) if $err;
+
+      my $status = $data->{status} // {};
+      my $version = $status->{desired}{version} // 'unknown';
+      my %cond = condition_statuses($status->{conditions});
+      my $available = $cond{Available} // 'Unknown';
+      my $failing = $cond{Failing} // 'False';
+      my $progressing = $cond{Progressing} // 'False';
+
+      my $perf = 'available=' . ($available eq 'True' ? 1 : 0)
+               . ' failing=' . ($failing eq 'True' ? 1 : 0)
+               . ' progressing=' . ($progressing eq 'True' ? 1 : 0);
+      my $msg = "version $version: Available=$available Failing=$failing Progressing=$progressing";
+
+      finish('CRITICAL', $msg, $perf) if $available ne 'True' || $failing eq 'True';
+      finish('WARNING', $msg, $perf) if $progressing eq 'True';
+      finish('OK', $msg, $perf);
+    }
+
+    if ($check eq 'cluster-operators') {
+      check_cluster_operators();
+    } elsif ($check eq 'nodes') {
+      check_nodes();
+    } elsif ($check eq 'cluster-version') {
+      check_cluster_version();
+    } else {
+      finish('UNKNOWN', "unknown check '$check' (use cluster-operators, nodes or cluster-version)");
+    }

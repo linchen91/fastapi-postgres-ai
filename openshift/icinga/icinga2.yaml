@@ -1,0 +1,163 @@
+# Icinga 2 master node.
+#
+# The official image runs as UID 5665 and stores its config, CA, node
+# certificate and logs under /data, so the PVC is mounted there and the
+# ServiceAccount needs the `anyuid` SCC. The image bakes the default config
+# tree into /data, which an empty PVC would hide (Docker's named-volume
+# copy-up does not happen for Kubernetes PVCs), so an init container first
+# seeds the empty PVC from the image's /data. The entrypoint then runs
+# `icinga2 node setup --master` once (when /data has no CA), and finally our
+# command enables the IcingaDB feature pointing at Redis, the API listener on
+# port 5665, writes the API user used by Icinga Web 2, installs the OpenShift
+# self-monitoring config and container-safe default host/service configs from
+# ConfigMap `icinga-openshift-monitoring`, and starts the daemon.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: icinga2-data
+  namespace: icinga
+  labels:
+    app: icinga2
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: icinga2
+  namespace: icinga
+  labels:
+    app: icinga2
+spec:
+  replicas: 1
+  # A ReadWriteOnce PVC cannot be mounted by two Icinga 2 pods at once.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: icinga2
+  template:
+    metadata:
+      labels:
+        app: icinga2
+    spec:
+      serviceAccountName: icinga
+      hostname: icinga2
+      securityContext:
+        runAsUser: 5665
+        runAsGroup: 5665
+        runAsNonRoot: true
+        fsGroup: 5665
+      initContainers:
+        # Populate a fresh PVC with the image's default /data config tree.
+        # The image's own /data is visible here because this container mounts
+        # the PVC at /persist instead of over /data. On restarts the existing
+        # config is left untouched.
+        - name: seed-data
+          image: docker.io/icinga/icinga2:2.16.7
+          imagePullPolicy: IfNotPresent
+          command:
+            - bash
+            - -c
+            - |
+              set -e
+              if [ ! -e /persist/etc/icinga2/icinga2.conf ]; then
+                cp -a /data/. /persist/
+              fi
+          volumeMounts:
+            - name: data
+              mountPath: /persist
+          resources:
+            requests:
+              cpu: 10m
+              memory: 8Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+      containers:
+        - name: icinga2
+          image: docker.io/icinga/icinga2:2.16.7
+          imagePullPolicy: IfNotPresent
+          # `args` (not `command`) keeps the image entrypoint, which runs
+          # `icinga2 node setup --master` on first start and symlinks /data
+          # into the config/state/log directories before executing this.
+          args:
+            - bash
+            - -c
+            - |
+              set -e
+              mkdir -p /data/etc/icinga2/features-enabled /data/etc/icinga2/conf.d
+              f=/data/etc/icinga2/features-enabled/icingadb.conf
+              [ -e "$f" ] || printf 'object IcingaDB "icingadb" {\n  host = "redis"\n  port = 6379\n}\n' > "$f"
+              api=/data/etc/icinga2/features-enabled/api.conf
+              [ -e "$api" ] || printf 'object ApiListener "api" {\n  accept_config = true\n  accept_commands = true\n  ticket_salt = TicketSalt\n}\n' > "$api"
+              printf 'object ApiUser "icingaweb" {\n  password = "%s"\n  permissions = [ "actions/*", "objects/modify/*", "objects/query/*", "status/query" ]\n}\n' "$ICINGAWEB_API_PASSWORD" > /data/etc/icinga2/conf.d/icingaweb-api-user.conf
+              cp /opt/icinga-openshift/hosts.conf /data/etc/icinga2/conf.d/hosts.conf
+              cp /opt/icinga-openshift/services.conf /data/etc/icinga2/conf.d/services.conf
+              cp /opt/icinga-openshift/openshift.conf /data/etc/icinga2/conf.d/openshift-monitoring.conf
+              exec icinga2 daemon
+          env:
+            # Master node setup on first start (image entrypoint runs
+            # `icinga2 node setup --master --cn icinga2` if /data is empty).
+            - name: ICINGA_MASTER
+              value: "1"
+            - name: ICINGA_CN
+              value: icinga2
+            - name: ICINGAWEB_API_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: icinga-secrets
+                  key: ICINGAWEB_API_PASSWORD
+          ports:
+            - containerPort: 5665
+              name: api
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: openshift-monitoring
+              mountPath: /opt/icinga-openshift
+              readOnly: true
+          readinessProbe:
+            tcpSocket:
+              port: api
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: api
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 8Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: icinga2-data
+        - name: openshift-monitoring
+          configMap:
+            name: icinga-openshift-monitoring
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: icinga2
+  namespace: icinga
+  labels:
+    app: icinga2
+spec:
+  selector:
+    app: icinga2
+  ports:
+    - name: api
+      protocol: TCP
+      port: 5665
+      targetPort: api

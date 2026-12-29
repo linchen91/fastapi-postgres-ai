@@ -1,0 +1,202 @@
+# Icinga Web 2 with the icingadb module, configured from environment variables:
+# PostgreSQL (icingaweb_db for config/users/groups, icingadb for monitoring
+# data), Redis, and the Icinga 2 API for commands (ack/downtime/reschedule).
+# The entrypoint imports the icingaweb schema into the empty database on first
+# start and creates the admin user `icingaadmin`.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: icingaweb2-data
+  namespace: icinga
+  labels:
+    app: icingaweb2
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: icingaweb2
+  namespace: icinga
+  labels:
+    app: icingaweb2
+spec:
+  replicas: 1
+  # A ReadWriteOnce PVC cannot be mounted by two Icinga Web 2 pods at once.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: icingaweb2
+  template:
+    metadata:
+      labels:
+        app: icingaweb2
+    spec:
+      serviceAccountName: icinga
+      securityContext:
+        # Official image runs as www-data (UID/GID 33); anyuid SCC allows it.
+        runAsUser: 33
+        runAsGroup: 33
+        runAsNonRoot: true
+        fsGroup: 33
+      containers:
+        - name: icingaweb2
+          image: docker.io/icinga/icingaweb2:2.14.1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+              name: http
+          env:
+            - name: icingaweb.enabledModules
+              value: icingadb
+            - name: icingaweb.config.global.config_backend
+              value: db
+            - name: icingaweb.config.global.config_resource
+              value: icingaweb_db
+            - name: icingaweb.config.logging.log
+              value: php
+            - name: icingaweb.authentication.icingaweb2.backend
+              value: db
+            - name: icingaweb.authentication.icingaweb2.resource
+              value: icingaweb_db
+            - name: icingaweb.groups.icingaweb2.backend
+              value: db
+            - name: icingaweb.groups.icingaweb2.resource
+              value: icingaweb_db
+            - name: icingaweb.passwords.icingaweb2.icingaadmin
+              valueFrom:
+                secretKeyRef:
+                  name: icinga-secrets
+                  key: ICINGAWEB_ADMIN_PASSWORD
+            - name: icingaweb.roles.Administrators.users
+              value: icingaadmin
+            - name: icingaweb.roles.Administrators.permissions
+              value: "*"
+            - name: icingaweb.roles.Administrators.groups
+              value: Administrators
+            - name: icingaweb.resources.icingaweb_db.type
+              value: db
+            - name: icingaweb.resources.icingaweb_db.db
+              value: pgsql
+            - name: icingaweb.resources.icingaweb_db.host
+              value: postgres
+            - name: icingaweb.resources.icingaweb_db.port
+              value: "5432"
+            - name: icingaweb.resources.icingaweb_db.dbname
+              value: icingaweb
+            - name: icingaweb.resources.icingaweb_db.username
+              value: icingaweb
+            - name: icingaweb.resources.icingaweb_db.password
+              valueFrom:
+                secretKeyRef:
+                  name: icinga-secrets
+                  key: ICINGAWEB_DB_PASSWORD
+            - name: icingaweb.resources.icingadb.type
+              value: db
+            - name: icingaweb.resources.icingadb.db
+              value: pgsql
+            - name: icingaweb.resources.icingadb.host
+              value: postgres
+            - name: icingaweb.resources.icingadb.port
+              value: "5432"
+            - name: icingaweb.resources.icingadb.dbname
+              value: icingadb
+            - name: icingaweb.resources.icingadb.username
+              value: icingadb
+            - name: icingaweb.resources.icingadb.password
+              valueFrom:
+                secretKeyRef:
+                  name: icinga-secrets
+                  key: ICINGADB_DB_PASSWORD
+            - name: icingaweb.modules.icingadb.config.icingadb.resource
+              value: icingadb
+            - name: icingaweb.modules.icingadb.redis.redis1.host
+              value: redis
+            - name: icingaweb.modules.icingadb.redis.redis1.port
+              value: "6379"
+            - name: icingaweb.modules.icingadb.commandtransports.icinga2.transport
+              value: api
+            - name: icingaweb.modules.icingadb.commandtransports.icinga2.host
+              value: icinga2
+            - name: icingaweb.modules.icingadb.commandtransports.icinga2.port
+              value: "5665"
+            - name: icingaweb.modules.icingadb.commandtransports.icinga2.username
+              value: icingaweb
+            - name: icingaweb.modules.icingadb.commandtransports.icinga2.password
+              valueFrom:
+                secretKeyRef:
+                  name: icinga-secrets
+                  key: ICINGAWEB_API_PASSWORD
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          # PHP renders the login page, so the unauthenticated `/` redirects
+          # to /authentication/login; probe the listening port instead of
+          # requiring a 200 from a page that intentionally redirects guests.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 20m
+              memory: 8Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: icingaweb2-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: icingaweb2
+  namespace: icinga
+  labels:
+    app: icingaweb2
+spec:
+  selector:
+    app: icingaweb2
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: http
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: icingaweb2
+  namespace: icinga
+  labels:
+    app: icingaweb2
+spec:
+  host: icingaweb2-icinga.apps-crc.testing
+  to:
+    kind: Service
+    name: icingaweb2
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None

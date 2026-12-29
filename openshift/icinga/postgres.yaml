@@ -1,0 +1,152 @@
+# PostgreSQL for both Icinga DB (`icingadb` database) and Icinga Web 2
+# (`icingaweb` database for config, users, groups and preferences).
+#
+# The init script runs only on the first start with an empty PVC. It creates
+# the two roles/databases and the `citext` extension required by Icinga DB;
+# Icinga DB and Icinga Web 2 import their own schemas on first start.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: icinga-postgres-init
+  namespace: icinga
+  labels:
+    app: icinga-postgres
+data:
+  init-icinga-db.sh: |
+    #!/bin/sh
+    # Runs once, on the first start with an empty data volume: databases and
+    # roles for Icinga DB and Icinga Web 2. Icinga DB needs the citext
+    # extension; created here so the schema import's CREATE EXTENSION IF NOT
+    # EXISTS is a no-op. Both schemas are imported by the applications.
+    set -e
+    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres \
+      -v icingadb_pw="$ICINGADB_DB_PASSWORD" \
+      -v icingaweb_pw="$ICINGAWEB_DB_PASSWORD" <<'SQL'
+    CREATE ROLE icingadb LOGIN PASSWORD :'icingadb_pw';
+    CREATE ROLE icingaweb LOGIN PASSWORD :'icingaweb_pw';
+    CREATE DATABASE icingadb OWNER icingadb ENCODING 'UTF8';
+    CREATE DATABASE icingaweb OWNER icingaweb ENCODING 'UTF8';
+    SQL
+    psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d icingadb \
+      -c 'CREATE EXTENSION IF NOT EXISTS citext;'
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: icinga-postgres-data
+  namespace: icinga
+  labels:
+    app: icinga-postgres
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: icinga-postgres
+  namespace: icinga
+  labels:
+    app: icinga-postgres
+spec:
+  replicas: 1
+  # A ReadWriteOnce PVC cannot be mounted by two PostgreSQL pods at once.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: icinga-postgres
+  template:
+    metadata:
+      labels:
+        app: icinga-postgres
+    spec:
+      serviceAccountName: icinga
+      containers:
+        - name: postgres
+          image: docker.io/library/postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5432
+              name: postgres
+          env:
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: icinga-secrets
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_DB
+              value: postgres
+            - name: ICINGADB_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: icinga-secrets
+                  key: ICINGADB_DB_PASSWORD
+            - name: ICINGAWEB_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: icinga-secrets
+                  key: ICINGAWEB_DB_PASSWORD
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+          readinessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -h
+                - 127.0.0.1
+                - -U
+                - postgres
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -h
+                - 127.0.0.1
+                - -U
+                - postgres
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            # CRC is ~99% allocated on memory requests; keep requests tiny.
+            requests:
+              cpu: 20m
+              memory: 8Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: icinga-postgres-data
+        - name: init
+          configMap:
+            name: icinga-postgres-init
+            defaultMode: 0755
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: icinga
+  labels:
+    app: icinga-postgres
+spec:
+  selector:
+    app: icinga-postgres
+  ports:
+    - name: postgres
+      protocol: TCP
+      port: 5432
+      targetPort: postgres

@@ -1,0 +1,27 @@
+# Read-only cluster access for the Icinga 2 OpenShift checks
+# (cluster operators, nodes and cluster version).
+# The check script reads the service account token mounted into the Icinga 2 pod.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: icinga-openshift-monitor
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  - apiGroups: ["config.openshift.io"]
+    resources: ["clusteroperators", "clusterversions"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: icinga-openshift-monitor
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: icinga-openshift-monitor
+subjects:
+  - kind: ServiceAccount
+    name: icinga
+    namespace: icinga

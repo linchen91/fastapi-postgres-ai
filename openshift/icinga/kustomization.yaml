@@ -1,0 +1,15 @@
+# Standalone Icinga monitoring stack (not referenced by openshift/kustomization.yaml).
+# Apply with: oc apply -k openshift/icinga/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: icinga
+resources:
+  - namespace.yaml
+  - secret.yaml
+  - postgres.yaml
+  - redis.yaml
+  - openshift-rbac.yaml
+  - openshift-monitoring.yaml
+  - icinga2.yaml
+  - icingadb.yaml
+  - icingaweb2.yaml

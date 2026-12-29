@@ -1,0 +1,61 @@
+# Icinga DB synchronizes configuration, state and history from Redis into
+# PostgreSQL. The official image defaults to `icingadb --database-auto-import`,
+# which imports schema.sql into the empty `icingadb` database on first start.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: icingadb
+  namespace: icinga
+  labels:
+    app: icingadb
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: icingadb
+  template:
+    metadata:
+      labels:
+        app: icingadb
+    spec:
+      serviceAccountName: icinga
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        runAsNonRoot: true
+      containers:
+        - name: icingadb
+          image: docker.io/icinga/icingadb:1.6.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: ICINGADB_DATABASE_TYPE
+              value: pgsql
+            - name: ICINGADB_DATABASE_HOST
+              value: postgres
+            - name: ICINGADB_DATABASE_PORT
+              value: "5432"
+            - name: ICINGADB_DATABASE_DATABASE
+              value: icingadb
+            - name: ICINGADB_DATABASE_USER
+              value: icingadb
+            - name: ICINGADB_DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: icinga-secrets
+                  key: ICINGADB_DB_PASSWORD
+            - name: ICINGADB_REDIS_HOST
+              value: redis
+            - name: ICINGADB_REDIS_PORT
+              value: "6379"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 8Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi

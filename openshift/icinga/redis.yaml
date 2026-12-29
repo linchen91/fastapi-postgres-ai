@@ -1,0 +1,71 @@
+# Redis as the Icinga DB work queue between Icinga 2 (writer) and Icinga DB
+# (consumer). It holds only transient working data, so an emptyDir is used and
+# nothing needs to survive a pod restart.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: icingadb-redis
+  namespace: icinga
+  labels:
+    app: icingadb-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: icingadb-redis
+  template:
+    metadata:
+      labels:
+        app: icingadb-redis
+    spec:
+      serviceAccountName: icinga
+      containers:
+        - name: redis
+          image: docker.io/library/redis:7.4.12-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 6379
+              name: redis
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            exec:
+              command:
+                - redis-cli
+                - ping
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command:
+                - redis-cli
+                - ping
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 10m
+              memory: 8Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: icinga
+  labels:
+    app: icingadb-redis
+spec:
+  selector:
+    app: icingadb-redis
+  ports:
+    - name: redis
+      protocol: TCP
+      port: 6379
+      targetPort: redis
