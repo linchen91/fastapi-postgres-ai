@@ -1,8 +1,9 @@
 # Nagios Core checks for OpenShift itself (API health endpoints, API
 # certificate, Console/OAuth routes, ClusterOperators, Nodes and
-# ClusterVersion). Mounted into the Nagios pod at /opt/nagios-openshift; the
-# wrapper points nagios.cfg only at openshift.cfg so the image's VM-oriented
-# example hosts/services are not loaded.
+# ClusterVersion) plus the FastAPI + PostgreSQL app (docs/OpenAPI/metrics/news,
+# Route, PostgreSQL port and exporter pg_up). Mounted into the Nagios pod at
+# /opt/nagios-openshift; the wrapper points nagios.cfg only at openshift.cfg so
+# the image's VM-oriented example hosts/services are not loaded.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -15,9 +16,10 @@ data:
     ###############################################################################
     # Nagios Core self-monitoring config for OpenShift Container Platform.
     #
-    # Container-safe replacement for the image's example objects: only host
-    # `openshift` and its 9 services are loaded. All checks run inside the
-    # nagios pod using the mounted service-account token and CA.
+    # Container-safe replacement for the image's example objects: only hosts
+    # `openshift` (9 services) and `fastapi-postgres` (7 services) are loaded.
+    # All checks run inside the nagios pod using the mounted service-account
+    # token and CA.
     ###############################################################################
 
     define timeperiod {
@@ -99,6 +101,31 @@ data:
         command_line    /usr/bin/perl /opt/nagios-openshift/check_openshift.pl --check $ARG1$
     }
 
+    # FastAPI + PostgreSQL application in namespace fastapi-postgres.
+    # Internal Service checks run over the cluster network; the Route check uses
+    # CRC's apps ingress VIP to exercise router/TLS like the Console/OAuth checks.
+    define command {
+        command_name    check_fastapi_http
+        command_line    /opt/nagios/libexec/check_http -H api.fastapi-postgres.svc.cluster.local -p 8001 -u $ARG1$ -e 200 -w 5 -c 10
+    }
+
+    define command {
+        command_name    check_fastapi_route
+        command_line    /opt/nagios/libexec/check_http -I 192.168.127.2 -H api-fastapi-postgres.apps-crc.testing -S --sni --verify-host -p 443 -u $ARG1$ -e 200 -w 5 -c 10
+    }
+
+    define command {
+        command_name    check_postgres_tcp
+        command_line    /opt/nagios/libexec/check_tcp -H postgres.fastapi-postgres.svc.cluster.local -p 5432 -w 5 -c 10
+    }
+
+    # postgres_exporter exposes pg_up 1 while it can query PostgreSQL; this
+    # verifies the database side without storing app DB credentials in Nagios.
+    define command {
+        command_name    check_postgres_exporter
+        command_line    /opt/nagios/libexec/check_http -H postgres-exporter.fastapi-postgres.svc.cluster.local -p 9187 -u /metrics -s "pg_up 1" -e 200 -w 5 -c 10
+    }
+
     ###############################################################################
     # HOST TEMPLATE / HOST
     ###############################################################################
@@ -133,6 +160,42 @@ data:
         hostgroup_name                  openshift
         alias                           OpenShift
         members                         openshift
+    }
+
+    ###############################################################################
+    # FASTAPI + POSTGRESQL HOST
+    ###############################################################################
+
+    define host {
+        host_name                       fastapi-postgres
+        alias                           FastAPI + PostgreSQL
+        address                         api.fastapi-postgres.svc.cluster.local
+        notes                           FastAPI API (Service api:8001 and Route api-fastapi-postgres.apps-crc.testing) and PostgreSQL (Service postgres:5432, exporter pg_up).
+        check_command                   check_fastapi_http!/docs
+        max_check_attempts              3
+        check_interval                  1
+        retry_interval                  1
+        active_checks_enabled           1
+        passive_checks_enabled          1
+        check_period                    24x7
+        obsess_over_host                1
+        check_freshness                 0
+        notifications_enabled           0
+        event_handler_enabled           1
+        flap_detection_enabled          1
+        process_perf_data               1
+        retain_status_information       1
+        retain_nonstatus_information    1
+        notification_interval           0
+        notification_period             24x7
+        notification_options            d,u,r
+        contact_groups                  admins
+    }
+
+    define hostgroup {
+        hostgroup_name                  applications
+        alias                           Applications
+        members                         fastapi-postgres
     }
 
     ###############################################################################
@@ -233,6 +296,60 @@ data:
         service_description             OpenShift Cluster Version
         check_command                   check_openshift_cluster!cluster-version
         notes                           Critical when ClusterVersion is unavailable or failing; warning while Progressing.
+    }
+
+    ###############################################################################
+    # FASTAPI + POSTGRESQL SERVICES
+    ###############################################################################
+
+    define service {
+        use                             openshift-service
+        host_name                       fastapi-postgres
+        service_description             FastAPI docs
+        check_command                   check_fastapi_http!/docs
+    }
+
+    define service {
+        use                             openshift-service
+        host_name                       fastapi-postgres
+        service_description             FastAPI OpenAPI
+        check_command                   check_fastapi_http!/openapi.json
+    }
+
+    define service {
+        use                             openshift-service
+        host_name                       fastapi-postgres
+        service_description             FastAPI metrics
+        check_command                   check_fastapi_http!/metrics
+    }
+
+    define service {
+        use                             openshift-service
+        host_name                       fastapi-postgres
+        service_description             FastAPI news
+        check_command                   check_fastapi_http!/news
+    }
+
+    define service {
+        use                             openshift-service
+        host_name                       fastapi-postgres
+        service_description             FastAPI Route docs
+        check_command                   check_fastapi_route!/docs
+    }
+
+    define service {
+        use                             openshift-service
+        host_name                       fastapi-postgres
+        service_description             PostgreSQL TCP
+        check_command                   check_postgres_tcp
+    }
+
+    define service {
+        use                             openshift-service
+        host_name                       fastapi-postgres
+        service_description             PostgreSQL exporter
+        check_command                   check_postgres_exporter
+        notes                           Requires postgres_exporter /metrics to report pg_up 1 (database reachable).
     }
   check_openshift.pl: |
     #!/usr/bin/perl

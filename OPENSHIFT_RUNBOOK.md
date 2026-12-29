@@ -692,7 +692,7 @@ Argo CD manages only the `fastapi-postgres` app namespace.
 | `namespace.yaml` | Namespace `nagios` + ServiceAccount `nagios` (bound to the `anyuid` SCC) |
 | `secret.yaml` | Placeholder Secret `nagios-secrets` with `NAGIOSADMIN_PASSWORD` (local CRC only) |
 | `openshift-rbac.yaml` | ClusterRole/ClusterRoleBinding `nagios-openshift-monitor`: read-only `get`/`list` on `nodes`, `clusteroperators` and `clusterversions` for the `nagios` ServiceAccount |
-| `openshift-monitoring.yaml` | ConfigMap `nagios-openshift-monitoring`: `openshift.cfg` (host `openshift`, 9 self-monitoring services, commands, contact/contactgroup/timeperiod) and `check_openshift.pl` (Perl `JSON::PP` + `curl`) |
+| `openshift-monitoring.yaml` | ConfigMap `nagios-openshift-monitoring`: `openshift.cfg` (hosts `openshift` with 9 self-monitoring services and `fastapi-postgres` with 7 app services, commands, contact/contactgroup/timeperiod) and `check_openshift.pl` (Perl `JSON::PP` + `curl`) |
 | `nagios.yaml` | Deployment `nagios` (`docker.io/manios/nagios:4.5.15`, wrapper that configures Apache/`nagios.cfg` then runs the image entrypoint), Service `nagios:80` (target 8080) and edge-TLS Route with HTTP -> HTTPS redirect (`nagios-nagios.apps-crc.testing`) |
 
 ```bash
@@ -709,7 +709,7 @@ $OC get pods,svc,route -n nagios
 |---|---|
 | **Nagios UI** | https://nagios-nagios.apps-crc.testing/nagios/ |
 | **Nagios login** | `nagiosadmin` / `admin123` (HTTP Basic auth; placeholder `NAGIOSADMIN_PASSWORD` in Secret `nagios-secrets` - change it for anything other than local CRC) |
-| **Monitored host** | Host `openshift`: API `healthz`/`readyz`/`livez`, API certificate expiry, Console/OAuth routes, ClusterOperators, Nodes and ClusterVersion (9 services) |
+| **Monitored hosts** | `openshift`: API `healthz`/`readyz`/`livez`, API certificate expiry, Console/OAuth routes, ClusterOperators, Nodes and ClusterVersion (9 services). `fastapi-postgres`: FastAPI `/docs`/`/openapi.json`/`/metrics`/`/news`, Route `/docs`, PostgreSQL TCP and postgres_exporter `pg_up` (7 services) |
 | **Storage** | None - `/opt/nagios/etc` and `/opt/nagios/var` are container-local and recreated on pod start (no PVC) |
 
 The `manios/nagios:4.5.15` image runs `runsvdir` as root, managing Apache
@@ -745,11 +745,25 @@ After editing ConfigMap `nagios-openshift-monitoring`, restart
 | `OpenShift Nodes` | `check_openshift.pl --check nodes` via Kubernetes API (`nodes`) | CRITICAL if a node is not `Ready` or reports `DiskPressure`/`MemoryPressure`/`PIDPressure` |
 | `OpenShift Cluster Version` | `check_openshift.pl --check cluster-version` via Kubernetes API (`clusterversions/version`) | CRITICAL if `Available!=True` or `Failing=True`; WARNING while `Progressing=True` |
 
+The `fastapi-postgres` host monitors the app in namespace `fastapi-postgres`
+without extra RBAC or stored DB credentials:
+
+| Service | Check | Result |
+|---|---|---|
+| `FastAPI docs` / `FastAPI OpenAPI` / `FastAPI metrics` / `FastAPI news` | `check_http -H api.fastapi-postgres.svc.cluster.local -p 8001 -u /<path> -e 200` | OK on HTTP 200 |
+| `FastAPI Route docs` | `check_http -I 192.168.127.2 -H api-fastapi-postgres.apps-crc.testing -S --sni --verify-host -p 443 -u /docs -e 200` | OK on HTTP 200 (exercises router/TLS/Host) |
+| `PostgreSQL TCP` | `check_tcp -H postgres.fastapi-postgres.svc.cluster.local -p 5432` | OK when the port accepts connections |
+| `PostgreSQL exporter` | `check_http -H postgres-exporter.fastapi-postgres.svc.cluster.local -p 9187 -u /metrics -s "pg_up 1" -e 200` | OK when `pg_up 1` is reported (exporter can query the DB) |
+
+The `fastapi-postgres` host check is `FastAPI docs` (`/docs`). If the exporter
+is down or cannot reach PostgreSQL, `PostgreSQL exporter` alerts even if plain
+TCP on 5432 still connects (that check only covers listener availability).
+
 Nagios requires at least one contact/contactgroup and notification command even
 when notifications are disabled, so `openshift.cfg` defines a no-op
 `nagiosadmin` contact/`admins` contactgroup (`/bin/true` notification commands)
-and disables notifications on the host and all services; alerts are viewed in
-the web UI. The host check uses `/healthz`.
+and disables notifications on the hosts and all services; alerts are viewed in
+the web UI. The `openshift` host check uses `/healthz`.
 
 `openshift-rbac.yaml` creates the cluster-scoped `nagios-openshift-monitor`
 ClusterRole and ClusterRoleBinding granting only `get`/`list` on `nodes`,
@@ -779,14 +793,14 @@ done
 curl -sk -o /dev/null -w '%{http_code}\n' https://nagios-nagios.apps-crc.testing/nagios/
 curl -sk -u nagiosadmin:admin123 -o /dev/null -w '%{http_code}\n' \
   https://nagios-nagios.apps-crc.testing/nagios/
-# Status CGI shows host `openshift` UP and all 9 services OK
+# Status CGI shows hosts `openshift` and `fastapi-postgres` UP with 16 services OK
 curl -sk -u nagiosadmin:admin123 \
   'https://nagios-nagios.apps-crc.testing/nagios/cgi-bin/status.cgi?host=all' \
   | grep -c "statusOK"
 ```
 
 `nagios -v` should report `Total Warnings: 0`, `Total Errors: 0`; the status
-CGI should contain 9 `statusOK` cells. The image's rsyslog may log
+CGI should contain 16 `statusOK` cells. The image's rsyslog may log
 `file '/dev/stdout': open error: Symbolic link loop` at startup (from the
 image's `/etc/rsyslog.conf`); it does not affect Nagios, Apache/CGIs or the
 Route.
