@@ -10,7 +10,7 @@ FastAPI REST API with PostgreSQL database using async SQLAlchemy (asyncpg), feat
 
 | Target | URL / access | Entrypoint | Runbook |
 |--------|--------------|------------|---------|
-| **OpenShift Local (CRC)** | https://api-fastapi-postgres.apps-crc.testing · Argo CD: https://argocd-server-argocd.apps-crc.testing · Grafana: https://grafana-grafana.apps-crc.testing (dashboards `/d/openshift-cluster`, `/d/fastapi-postgres`, `/d/prometheus-overview`) · Prometheus: https://prometheus-grafana.apps-crc.testing · Icinga Web 2: https://icingaweb2-icinga.apps-crc.testing · Nagios Core: https://nagios-nagios.apps-crc.testing · Portainer CE: https://localhost:9443 | `./scripts/openshift-pipeline.sh all` (Tekton CI) | [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md) |
+| **OpenShift Local (CRC)** | https://api-fastapi-postgres.apps-crc.testing · Argo CD: https://argocd-server-argocd.apps-crc.testing · Grafana: https://grafana-grafana.apps-crc.testing (dashboards `/d/openshift-cluster`, `/d/fastapi-postgres`, `/d/prometheus-overview`) · Prometheus: https://prometheus-grafana.apps-crc.testing · Icinga Web 2: https://icingaweb2-icinga.apps-crc.testing · Nagios Core: https://nagios-nagios.apps-crc.testing · Portainer CE: https://localhost:9443 | `./scripts/openshift-pipeline.sh all` (Tekton CI) / `./scripts/openshift-jenkins.sh all` (Jenkins CI) | [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md) |
 | Azure Container Apps | https://ca-fastapi-ai.jollywave-3dee1d3c.germanywestcentral.azurecontainerapps.io | `./scripts/deploy-azure.sh` | [AZURE_RUNBOOK.md](AZURE_RUNBOOK.md) |
 | AWS (ECS Fargate + RDS) | https://d35rlqsnxkzzzn.cloudfront.net | `./scripts/aws-deploy.sh` | [AWS_RUNBOOK.md](AWS_RUNBOOK.md) |
 | Kubernetes / minikube | NodePort or `kubectl port-forward` | `kubectl apply -f k8s/` (or Terraform/Helm) | [Kubernetes](#kubernetes), [Terraform Deployment](#terraform-deployment) |
@@ -32,6 +32,7 @@ Last checked: 2026-12-29 from the local machine (`curl`, browser `Accept: text/h
 | Prometheus | https://prometheus-grafana.apps-crc.testing | ✅ ready; all 6 scrape targets up (`prometheus`, `fastapi`, `postgres`, `node-exporter`, `kube-state-metrics`, `kubelet-cadvisor`); queries return data through Grafana |
 | Icinga Web 2 | https://icingaweb2-icinga.apps-crc.testing | ✅ 200 login page; login `icingaadmin`/`admin123`; `/health` shows Icinga DB + Redis OK; `/icingadb/hosts` shows host `icinga2` (7 container-safe local checks) and host `openshift` (OpenShift self-monitoring, 9 checks) — all 16 services OK |
 | Nagios Core | https://nagios-nagios.apps-crc.testing | ✅ 200 after Basic auth (`nagiosadmin` / `admin123`; `401` unauthenticated); 2 hosts UP / 16 services OK: `openshift` (9 checks: API healthz/readyz/livez, API certificate, Console/OAuth `/healthz`, Cluster Operators, Nodes, ClusterVersion) and `fastapi-postgres` (7 checks: API docs/OpenAPI/metrics/news, Route docs, PostgreSQL TCP, postgres_exporter `pg_up`) |
+| Jenkins CI/CD | https://jenkins-jenkins.apps-crc.testing | ✅ 200 login page (`admin` / `admin123`); `fastapi-ci` pipeline job builds the `main` branch from GitHub (`Jenkinsfile`) after it is pushed |
 | Portainer CE (Docker Desktop) | https://localhost:9443 | ✅ 200 |
 | AWS CloudFront (HTTPS) | https://d35rlqsnxkzzzn.cloudfront.net | ✅ 200 at `/` (browser), `/index.html`, `/docs`, `/openapi.json`, `/news`; HTTP redirects to HTTPS |
 | AWS ALB direct (HTTP) | http://fastapi-postgres-ai-prod-alb-1553405536.eu-north-1.elb.amazonaws.com | ✅ 200 |
@@ -207,6 +208,7 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 [![Bitbucket Pipelines](./Bitbucket_Pipelines.png)](https://bitbucket.org/linchen91/fastapi-postgres-ai/pipelines)
 
 - **OpenShift Pipelines (Tekton)** — in-cluster CI on CRC: `./scripts/openshift-pipeline.sh all` runs checkout → pytest → Docker image build → rollout. See [CI with OpenShift Pipelines](#ci-with-openshift-pipelines).
+- **Jenkins CI/CD** - standalone Jenkins controller in namespace `jenkins`: `./scripts/openshift-jenkins.sh all` applies the stack, triggers the `fastapi-ci` pipeline and verifies the Route. See [CI/CD with Jenkins](#cicd-with-jenkins).
 - **Argo CD GitOps** — syncs the runtime manifests in `openshift/` to the `fastapi-postgres` namespace from `main`. See [GitOps with Argo CD](#gitops-with-argocd).
 - **Portainer CE** — manages the CRC cluster through the Portainer Agent in namespace `portainer` (TLS-passthrough Route). See [Portainer (cluster agent)](#portainer-cluster-agent).
 - **Grafana + Prometheus** — monitoring stack in namespace `grafana` (standalone manifests, Prometheus datasource pre-provisioned) scraping the API's `/metrics`, the `postgres_exporter`, `node_exporter`, `kube-state-metrics`, kubelet cAdvisor metrics, and Prometheus itself; three provisioned dashboards (OpenShift cluster, app, Prometheus). See [Grafana + Prometheus](#grafana--prometheus).
@@ -277,8 +279,8 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── postgres-service.yml     # ClusterIP service for PostgreSQL
 │   ├── api-deployment.yml       # API deployment with env from ConfigMap/Secret, health probes
 │   └── api-service.yml          # NodePort service for API (HTTP 8001 + gRPC 50051)
-├── openshift/             # OpenShift manifests, Tekton CI, Argo CD GitOps
-│   ├── kustomization.yaml # Runtime manifests only (Argo CD source; excludes secret/operators/tekton/argocd/portainer/grafana/icinga/nagios)
+├── openshift/             # OpenShift manifests, Tekton/Jenkins CI, Argo CD GitOps
+│   ├── kustomization.yaml # Runtime manifests only (Argo CD source; excludes secret/operators/tekton/jenkins/argocd/portainer/grafana/icinga/nagios)
 │   ├── configmap.yml      # Non-sensitive config (POSTGRES_HOST=postgres, DB_ECHO=false, ...)
 │   ├── secret.yml         # Placeholder Secret template (script creates app-secrets from .env)
 │   ├── postgres-serviceaccount.yml  # ServiceAccount postgres (bound to anyuid SCC)
@@ -296,7 +298,8 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── portainer/         # Portainer Agent RBAC/Service/Deployment + TLS-passthrough Route
 │   ├── grafana/           # Monitoring namespace: Grafana, Prometheus, node-exporter, kube-state-metrics + RBAC, provisioned datasource + dashboards/ (providers + JSON dashboards)
 │   ├── icinga/            # Icinga monitoring namespace: Icinga 2, Icinga DB, Icinga Web 2, PostgreSQL, Redis and OpenShift self-monitoring checks/RBAC (standalone; excluded from Argo CD)
-│   └── nagios/            # Nagios Core namespace: Nagios 4.5.15 + Apache web UI and OpenShift self-monitoring checks/RBAC (standalone; excluded from Argo CD)
+│   ├── nagios/            # Nagios Core namespace: Nagios 4.5.15 + Apache web UI and OpenShift self-monitoring checks/RBAC (standalone; excluded from Argo CD)
+│   └── jenkins/           # Jenkins CI/CD namespace: Jenkins controller, Route, PVC, ConfigMap bootstrap, ServiceAccount + app-namespace RBAC (standalone; excluded from Argo CD)
 ├── helm/                  # Helm chart deployed by Terraform (mirrors k8s/)
 │   ├── Chart.yaml         # Chart metadata (fastapi-postgres-ai)
 │   ├── values.yaml        # Chart defaults (secrets empty; Terraform overrides)
@@ -332,6 +335,8 @@ All `/logs` endpoints require a valid JWT (`Authorization: Bearer <token>`).
 │   ├── test-openshift.sh  # live OpenShift Route smoke test
 │   ├── openshift-deploy.sh  # OpenShift apply/build/rollout/verify entrypoint (manual path; waits for final Build phase + prunes builder pods)
 │   ├── openshift-pipeline.sh  # Tekton CI driver: apply -> run -> wait -> verify
+│   ├── openshift-jenkins.sh   # Jenkins CI driver: apply -> run -> wait -> verify
+│   ├── jenkins-ci.sh          # In-pod Jenkins pipeline steps (login/test/build/deploy/verify)
 │   ├── generate_grpc.py   # Regenerate committed gRPC stubs (needs grpcio-tools)
 │   └── grpc_smoke.py      # gRPC smoke test (login, auth, ListDevices, WatchEvents snapshot)
 ├── tests/                 # pytest unit tests (offline)
@@ -495,7 +500,7 @@ Postgres stores its data on a PVC (`postgres-data`), so the database survives po
 
 ### OpenShift Deployment
 
-OpenShift has its own manifests plus in-cluster CI (OpenShift Pipelines/Tekton), GitOps (Argo CD), Grafana + Prometheus monitoring, and cluster management via Portainer Agent — see [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
+OpenShift has its own manifests plus in-cluster CI (OpenShift Pipelines/Tekton and Jenkins), GitOps (Argo CD), Grafana + Prometheus monitoring, and cluster management via Portainer Agent — see [OpenShift Deployment](#openshift-deployment) and [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md).
 
 ### Terraform Deployment
 
@@ -622,7 +627,7 @@ Runs `ansible-lint`, a syntax-check of [ansible/playbooks/deploy.yml](ansible/pl
 
 ## OpenShift Deployment
 
-The app is deployed to **OpenShift Local (CRC)** (OpenShift 5.0.3, single node `crc`) using the manifests in [openshift/](openshift/). It is a separate path from the Kubernetes/Terraform/Ansible tooling above — no local Docker, Helm or Terraform is needed: **OpenShift Pipelines (Tekton)** builds and rolls out the API image on-cluster, **Argo CD** syncs the runtime manifests from Git, and the app is published through an edge-TLS Route.
+The app is deployed to **OpenShift Local (CRC)** (OpenShift 5.0.3, single node `crc`) using the manifests in [openshift/](openshift/). It is a separate path from the Kubernetes/Terraform/Ansible tooling above — no local Docker, Helm or Terraform is needed: **OpenShift Pipelines (Tekton)** or **Jenkins** builds and rolls out the API image on-cluster, **Argo CD** syncs the runtime manifests from Git, and the app is published through an edge-TLS Route.
 
 | | |
 |---|---|
@@ -633,12 +638,14 @@ The app is deployed to **OpenShift Local (CRC)** (OpenShift 5.0.3, single node `
 | Prometheus | https://prometheus-grafana.apps-crc.testing |
 | Icinga Web 2 | https://icingaweb2-icinga.apps-crc.testing |
 | Nagios Core | https://nagios-nagios.apps-crc.testing |
+| Jenkins CI | https://jenkins-jenkins.apps-crc.testing |
 | Portainer CE | https://localhost:9443 — environment **Agent** `portainer-agent-portainer.apps-crc.testing:443` (TLS skip verify) |
 | OpenShift console | https://console-openshift-console.apps-crc.testing |
 | Login | `admin` / `admin123` (seeded on startup — change `ADMIN_PWD_HASH` in [main.py](main.py)) |
 | Grafana login | `admin` / `admin123` (placeholder in Secret `grafana-admin` in namespace `grafana`) |
 | Icinga login | `icingaadmin` / `admin123` (placeholder in Secret `icinga-secrets` in namespace `icinga`) |
 | Nagios login | `nagiosadmin` / `admin123` (placeholder in Secret `nagios-secrets` in namespace `nagios`) |
+| Jenkins login | `admin` / `admin123` (placeholder in Secret `jenkins-secrets` in namespace `jenkins`) |
 | Argo CD login | `admin` / password from Secret `argocd-cluster` in namespace `argocd` |
 | Project | `fastapi-postgres` |
 | Image | `image-registry.openshift-image-registry.svc:5000/fastapi-postgres/api:latest` (ImageStream `api`, built by BuildConfig `api`) |
@@ -655,6 +662,7 @@ The app is deployed to **OpenShift Local (CRC)** (OpenShift 5.0.3, single node `
 - **Build** — Binary Docker-strategy BuildConfig `api` (`oc start-build api --from-dir=. --follow`) builds the multi-stage [Dockerfile](Dockerfile) inside OpenShift and pushes `api:latest` to the internal registry. `--follow` can return while the Build phase is still `Running`, so the deploy script and pipeline task wait for a final phase and fail with the Build description if it is not `Complete`; both also prune completed/failed builder pods before and after every build to keep CRC disk usage in check.
 - **Route** `api` — edge TLS with HTTP → HTTPS redirect for REST/SPA only; gRPC is served on the internal Service port `50051` (the edge Route cannot carry end-to-end HTTP/2 gRPC). The [Dockerfile](Dockerfile) makes `/app` group-writable (`chgrp -R 0 /app && chmod -R g=u /app`) for OpenShift's arbitrary UID (so `logs/` is writable), and uvicorn runs with `--proxy-headers --forwarded-allow-ips=*` so redirects keep `https://`.
 - **CI (OpenShift Pipelines)** — operator Subscription `openshift-pipelines-operator-rh` (channel `pipelines-1.25`, namespace `openshift-operators`), TektonConfig profile `lite`; the Tekton Pipeline `fastapi-ci` runs git checkout → pytest → binary Docker build → Deployment rollout and `/docs` + gRPC smoke checks.
+- **CI/CD (Jenkins)** — standalone Jenkins controller in namespace `jenkins` from [openshift/jenkins/](openshift/jenkins/) (excluded from `openshift/kustomization.yaml`), built-in node only, `oc` CLI + plugins on a 3Gi PVC, Route `jenkins-jenkins.apps-crc.testing` (`admin` / `admin123` from Secret `jenkins-secrets`); pipeline job `fastapi-ci` polls `main` every 5 minutes and runs the [Jenkinsfile](Jenkinsfile) / [scripts/jenkins-ci.sh](scripts/jenkins-ci.sh): login with the ServiceAccount token → pytest in the running API pod → binary Docker build → rollout + gRPC smoke → live Route verification.
 - **GitOps (Argo CD)** — community `argocd-operator` Subscription (channel `alpha`), a minimal `ArgoCD` instance in namespace `argocd`, and Application `fastapi-postgres` syncing `openshift/kustomization.yaml` into `fastapi-postgres` with auto-sync, prune and self-heal.
 - **Portainer CE** — Docker Desktop Portainer CE connects to CRC via the Portainer Agent in namespace `portainer` (`portainer/agent.yaml`: `cluster-admin` ServiceAccount, Deployment, headless + NodePort Services) exposed through the **TLS-passthrough** Route `portainer-agent-portainer.apps-crc.testing` (`portainer/route.yaml`). The agent Deployment intentionally has no readiness/liveness probes because it resolves its headless Service during startup (a NotReady pod would leave that Service's DNS record empty). The Portainer manifests are not in `openshift/kustomization.yaml`, so Argo CD does not manage them.
 - **Grafana + Prometheus** — standalone monitoring in namespace `grafana` from [openshift/grafana/](openshift/grafana/): Grafana OSS `12.4.3` (UID `472`, `anyuid` SCC, PVC `grafana-data`, edge-TLS Route `grafana-grafana.apps-crc.testing`) and Prometheus `v3.17.0` (UID `65534`, `anyuid` SCC, PVC `prometheus-data`, Route `prometheus-grafana.apps-crc.testing`, ConfigMap `prometheus-config`). OpenShift cluster metrics come from [node-exporter.yaml](openshift/grafana/node-exporter.yaml) (DaemonSet, hostPath `/proc`, `/sys`, `/`, `privileged` SCC for the host filesystem collector, `/var` and `/boot` only), [kube-state-metrics.yaml](openshift/grafana/kube-state-metrics.yaml) (Deployment + read-only ClusterRole for nodes/pods/namespaces/deployments/daemonsets/statefulsets/jobs/cronjobs/PVCs/services), and kubelet cAdvisor discovery with the RBAC in [prometheus-rbac.yaml](openshift/grafana/prometheus-rbac.yaml) (only per-container CPU and working-set memory are kept to limit series). Prometheus scrapes `prometheus`, `fastapi` (`api.fastapi-postgres.svc.cluster.local:8001/metrics`), `postgres` (`postgres-exporter.fastapi-postgres.svc.cluster.local:9187/metrics`), `node-exporter` (`node-exporter.grafana.svc.cluster.local:9100/metrics`), `kube-state-metrics` (`kube-state-metrics.grafana.svc.cluster.local:8080/metrics`) and `kubelet-cadvisor` (`https://<node>:10250/metrics/cadvisor` via node service discovery). Grafana's `Prometheus` datasource is provisioned from ConfigMap `grafana-datasources` (`http://prometheus:9090`); dashboards **OpenShift Cluster** (`uid: openshift-cluster`, folder `OpenShift`), **FastAPI + PostgreSQL** (`uid: fastapi-postgres`, folder `Applications`) and **Prometheus Overview** (`uid: prometheus-overview`, folder `Prometheus`) are provisioned from ConfigMap `grafana-dashboards` generated by `openshift/grafana/kustomization.yaml` (providers `provider-openshift.yaml`, `provider-apps.yaml`, `provider.yaml`). Deploy/update with `oc apply -k openshift/grafana/`. These manifests are excluded from `openshift/kustomization.yaml` (Argo CD manages only `fastapi-postgres`).
@@ -693,6 +701,25 @@ Run the pipeline and live smoke test:
 
 Individual stages: `./scripts/openshift-pipeline.sh apply|run|wait|status|verify`. The Python test Task overrides `POSTGRES_PORT=5432` because Kubernetes injects a `POSTGRES_PORT=tcp://...` Service link variable into pods in this namespace. All pipeline step requests are deliberately tiny so the single CRC node can schedule them.
 
+### CI/CD with Jenkins
+
+A standalone Jenkins controller runs in namespace `jenkins` from [openshift/jenkins/](openshift/jenkins/) (excluded from `openshift/kustomization.yaml`, no OperatorHub install). It mirrors the Tekton flow with a `Jenkinsfile` pipeline job `fastapi-ci` (SCM poll every 5 minutes): checkout -> pytest in the running API pod -> binary Docker image build -> rollout + in-pod gRPC smoke test -> live Route smoke test. Plugins (`workflow-aggregator`, `git`) and the `oc` CLI are installed into the `jenkins-home` PVC by an init container on first boot; the controller runs on the built-in node with no extra agent pods and no `anyuid` SCC. The ServiceAccount `jenkins` gets namespace `admin` in `fastapi-postgres` via `openshift/jenkins/rbac.yaml`.
+
+```bash
+./scripts/openshift-jenkins.sh apply   # apply manifests + wait for rollout
+./scripts/openshift-jenkins.sh run     # trigger job fastapi-ci over REST API
+./scripts/openshift-jenkins.sh wait    # wait for the newest build
+./scripts/openshift-jenkins.sh all     # apply -> run -> wait -> verify
+```
+
+| | |
+|---|---|
+| **Jenkins UI** | https://jenkins-jenkins.apps-crc.testing (`admin` / `admin123`, Secret `jenkins-secrets` in namespace `jenkins`) |
+| **Job** | https://jenkins-jenkins.apps-crc.testing/job/fastapi-ci/ |
+| **Pipeline** | [Jenkinsfile](Jenkinsfile) -> [scripts/jenkins-ci.sh](scripts/jenkins-ci.sh) |
+
+Full details (files, credential changes, teardown) are in [OPENSHIFT_RUNBOOK.md](OPENSHIFT_RUNBOOK.md#cicd-with-jenkins).
+
 ### GitOps with Argo CD
 
 Operator/instance/GitOps manifests live in [openshift/operators/argocd-operator.yaml](openshift/operators/argocd-operator.yaml) and [openshift/argocd/](openshift/argocd/). Install once as cluster-admin:
@@ -711,7 +738,7 @@ Argo CD is deliberately sized for CRC: single replicas, non-HA, no Dex/SSO, no A
 $OC --context crc-admin get secret argocd-cluster -n argocd -o jsonpath='{.data.admin\.password}' | base64 -d
 ```
 
-[kustomization.yaml](openshift/kustomization.yaml) is the Argo CD source: it renders the ten runtime manifests (including `postgres-exporter.yml`) and intentionally excludes `secret.yml`, `operators/`, `tekton/`, `argocd/`, `portainer/`, and `grafana/`. [application.yaml](openshift/argocd/application.yaml) syncs that kustomization from `main` into `fastapi-postgres` with auto-sync, pruning and self-heal, ignoring the Deployment's ImageStream-triggered image digest and the `kubectl.kubernetes.io/restartedAt` annotation so Argo CD does not fight the CI build/rollout. Apply the Application after the manifests are pushed to `main`:
+[kustomization.yaml](openshift/kustomization.yaml) is the Argo CD source: it renders the ten runtime manifests (including `postgres-exporter.yml`) and intentionally excludes `secret.yml`, `operators/`, `tekton/`, `argocd/`, `portainer/`, `grafana/`, `icinga/`, `nagios/`, and `jenkins/`. [application.yaml](openshift/argocd/application.yaml) syncs that kustomization from `main` into `fastapi-postgres` with auto-sync, pruning and self-heal, ignoring the Deployment's ImageStream-triggered image digest and the `kubectl.kubernetes.io/restartedAt` annotation so Argo CD does not fight the CI build/rollout. Apply the Application after the manifests are pushed to `main`:
 
 ```bash
 $OC --context crc-admin apply -f openshift/argocd/application.yaml
@@ -887,7 +914,7 @@ Or step by step:
 
 ### Redeploy / verify
 
-The preferred code-change path is Tekton CI (`./scripts/openshift-pipeline.sh all`), which rebuilds `api:latest`, restarts the Deployment and waits for `/docs` and the in-pod gRPC smoke test. Argo CD keeps the runtime manifests in sync with `main` (manual sync is usually unnecessary).
+The preferred code-change path is in-cluster CI — Tekton (`./scripts/openshift-pipeline.sh all`) or Jenkins (`./scripts/openshift-jenkins.sh all`) — which rebuilds `api:latest`, restarts the Deployment and waits for `/docs` and the in-pod gRPC smoke test. Argo CD keeps the runtime manifests in sync with `main` (manual sync is usually unnecessary).
 
 Manual path:
 

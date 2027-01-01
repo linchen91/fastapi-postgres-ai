@@ -1,0 +1,16 @@
+# Standalone Jenkins CI/CD stack in namespace `jenkins` (not referenced by
+# openshift/kustomization.yaml, so Argo CD does not manage it — same pattern as
+# grafana/, icinga/ and nagios/).
+# Apply with: oc apply -k openshift/jenkins/  (or ./scripts/openshift-jenkins.sh apply)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - rbac.yaml
+  - secret.yaml
+  - pvc.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - route.yaml

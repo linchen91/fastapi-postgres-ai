@@ -5,6 +5,9 @@
 #   - tekton/        (CI resources are applied by scripts/openshift-pipeline.sh)
 #   - argocd/        (Argo CD operator/CR/Application bootstrap, not app workload)
 #   - grafana/       (standalone Grafana in its own grafana namespace, not app workload)
+#   - icinga/        (standalone Icinga in its own icinga namespace, not app workload)
+#   - nagios/        (standalone Nagios in its own nagios namespace, not app workload)
+#   - jenkins/       (standalone Jenkins CI/CD in its own jenkins namespace)
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

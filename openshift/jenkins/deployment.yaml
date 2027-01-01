@@ -1,0 +1,148 @@
+# Jenkins controller on OpenShift (CRC-sized):
+#   - init container installs only the plugins listed in ConfigMap jenkins-config
+#     and downloads the oc CLI into the persistent JENKINS_HOME, so the
+#     controller can drive OpenShift builds/rollouts directly (no Kubernetes
+#     plugin, no agent image pulls, no extra pod memory requests).
+#   - main container runs Jenkins on the PVC with the SA token mounted for
+#     `oc login` in the pipeline; no anyuid SCC is required (runs under
+#     restricted-v2 with group 0 / fsGroup).
+#   - Recreate strategy avoids two pods writing to the RWO PVC during updates.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jenkins
+  namespace: jenkins
+  labels:
+    app: jenkins
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: jenkins
+  template:
+    metadata:
+      labels:
+        app: jenkins
+    spec:
+      serviceAccountName: jenkins
+      initContainers:
+        - name: bootstrap
+          image: docker.io/jenkins/jenkins:lts-jdk21
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: HOME
+              value: /tmp
+            # jenkins-plugin-cli's wrapper execs `java $JAVA_OPTS -jar
+            # /opt/jenkins-plugin-manager.jar`; give the plugin resolver a real
+            # heap (the default 25% of a 512Mi limit OOMs on plugin-versions).
+            - name: JAVA_OPTS
+              value: "-Xms64m -Xmx640m"
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              HOME=/tmp
+              JENKINS_HOME=/var/jenkins_home
+              PLUGIN_DIR="$JENKINS_HOME/plugins"
+              MARKER="$JENKINS_HOME/.plugins.txt"
+              mkdir -p "$JENKINS_HOME/init.groovy.d" "$PLUGIN_DIR" "$JENKINS_HOME/tools"
+              cp /opt/jenkins-config/init.groovy "$JENKINS_HOME/init.groovy.d/01-ci-bootstrap.groovy"
+              if [ ! -f "$MARKER" ] || ! cmp -s /opt/jenkins-config/plugins.txt "$MARKER"; then
+                echo "Installing Jenkins plugins..."
+                jenkins-plugin-cli \
+                  --war /usr/share/jenkins/jenkins.war \
+                  --plugin-file /opt/jenkins-config/plugins.txt \
+                  --plugin-download-directory "$PLUGIN_DIR"
+                cp /opt/jenkins-config/plugins.txt "$MARKER"
+              else
+                echo "Jenkins plugins already up to date."
+              fi
+              if [ ! -x "$JENKINS_HOME/tools/oc" ]; then
+                echo "Downloading oc CLI..."
+                _tmp=$(mktemp)
+                curl -fsSL --retry 3 \
+                  -o "$_tmp" \
+                  https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/stable/openshift-client-linux.tar.gz
+                tar -xzf "$_tmp" -C "$JENKINS_HOME/tools" oc
+                chmod +x "$JENKINS_HOME/tools/oc"
+                rm -f "$_tmp"
+              fi
+              "$JENKINS_HOME/tools/oc" version --client
+          volumeMounts:
+            - name: jenkins-home
+              mountPath: /var/jenkins_home
+            - name: jenkins-config
+              mountPath: /opt/jenkins-config
+              readOnly: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+      containers:
+        - name: jenkins
+          image: docker.io/jenkins/jenkins:lts-jdk21
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: JAVA_OPTS
+              value: "-Djenkins.install.runSetupWizard=false -Xms256m -Xmx768m"
+            - name: JENKINS_ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: jenkins-secrets
+                  key: JENKINS_ADMIN_USER
+            - name: JENKINS_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: jenkins-secrets
+                  key: JENKINS_ADMIN_PASSWORD
+            - name: JENKINS_EXTERNAL_URL
+              value: https://jenkins-jenkins.apps-crc.testing
+          resources:
+            requests:
+              # CRC's single node is nearly at its memory-request ceiling; keep
+              # the request tiny so Jenkins schedules and let the limit cap use.
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 1536Mi
+          volumeMounts:
+            - name: jenkins-home
+              mountPath: /var/jenkins_home
+            - name: jenkins-config
+              mountPath: /opt/jenkins-config
+              readOnly: true
+          startupProbe:
+            httpGet:
+              path: /login
+              port: http
+            failureThreshold: 30
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /login
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /login
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 5
+      volumes:
+        - name: jenkins-home
+          persistentVolumeClaim:
+            claimName: jenkins-home
+        - name: jenkins-config
+          configMap:
+            name: jenkins-config

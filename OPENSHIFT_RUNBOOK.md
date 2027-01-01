@@ -15,6 +15,7 @@ the deploy/smoke scripts find it automatically when `OC` is unset.
 | **Swagger** | https://api-fastapi-postgres.apps-crc.testing/docs |
 | **Login** | `admin` / `admin123` (seeded on startup — change `ADMIN_PWD_HASH` in [main.py](main.py)) |
 | **OpenShift console** | https://console-openshift-console.apps-crc.testing |
+| **Jenkins CI** | https://jenkins-jenkins.apps-crc.testing (`admin` / `admin123`) |
 | **Project** | `fastapi-postgres` |
 
 The Route uses **edge TLS** with the router's self-signed certificate, so browsers warn until the
@@ -125,6 +126,117 @@ The Python test step overrides `POSTGRES_PORT=5432` because Kubernetes injects a
 value is set. All pipeline step requests are deliberately tiny; the shared workspace PVC is
 only needed for the checkout and build.
 
+## CI/CD with Jenkins
+
+A standalone Jenkins controller runs in its own `jenkins` namespace from manifests in
+[openshift/jenkins/](openshift/jenkins/) (no OperatorHub install). It mirrors the Tekton
+pipeline: checkout -> pytest -> binary Docker image build -> rollout -> live Route smoke
+test. These manifests are excluded from [openshift/kustomization.yaml](openshift/kustomization.yaml)
+(Argo CD manages only the `fastapi-postgres` app namespace).
+
+| File | Contents |
+|---|---|
+| `kustomization.yaml` | Applies `namespace.yaml`, `serviceaccount.yaml`, `rbac.yaml`, `secret.yaml`, `pvc.yaml`, `configmap.yaml`, `deployment.yaml`, `service.yaml` and `route.yaml` |
+| `namespace.yaml` | Namespace `jenkins` |
+| `serviceaccount.yaml` | ServiceAccount `jenkins` in namespace `jenkins` (token is mounted into the controller pod) |
+| `rbac.yaml` | RoleBinding `jenkins-ci-admin` in `fastapi-postgres` granting ClusterRole `admin` to `jenkins/jenkins` (no cluster-admin) |
+| `secret.yaml` | Placeholder Secret `jenkins-secrets` with `JENKINS_ADMIN_USER=admin` and `JENKINS_ADMIN_PASSWORD=admin123` (local CRC only) |
+| `pvc.yaml` | PVC `jenkins-home` (3Gi, `crc-csi-hostpath-provisioner`) mounted at `/var/jenkins_home` |
+| `configmap.yaml` | ConfigMap `jenkins-config`: `plugins.txt` (`workflow-aggregator`, `git`) and `init.groovy` (creates the admin account, enables full-control security, sets 2 executors and defines the `fastapi-ci` Pipeline job from this repo's `Jenkinsfile`) |
+| `deployment.yaml` | Deployment `jenkins` (`docker.io/jenkins/jenkins:lts-jdk21`, `Recreate`, ServiceAccount `jenkins`, no `anyuid` needed): init container `bootstrap` installs plugins with `jenkins-plugin-cli` only when `plugins.txt` changes and downloads the `oc` CLI into `/var/jenkins_home/tools/oc`; main container skips the setup wizard (`-Djenkins.install.runSetupWizard=false`) and mounts the PVC + ConfigMap |
+| `service.yaml` | Service `jenkins:8080` (target port `http`) |
+| `route.yaml` | Edge-TLS Route `jenkins` (`jenkins-jenkins.apps-crc.testing`, HTTP -> HTTPS redirect) |
+
+[scripts/openshift-jenkins.sh](scripts/openshift-jenkins.sh) is the cluster-side driver and
+[scripts/jenkins-ci.sh](scripts/jenkins-ci.sh) is the in-pod pipeline entrypoint used by
+[Jenkinsfile](Jenkinsfile). Apply the stack (the app project must already exist — run
+`./scripts/openshift-deploy.sh apply` first):
+
+```bash
+./scripts/openshift-jenkins.sh apply
+# or manually:
+OC=~/.crc/bin/oc/oc
+$OC apply -k openshift/jenkins/
+$OC rollout status deployment/jenkins -n jenkins --timeout=600s
+$OC get pods,svc,route,pvc -n jenkins
+```
+
+The first boot downloads the plugins and `oc` binary into the PVC (needs internet access
+from the pod) and can take a minute or two; watch it with
+`$OC logs -n jenkins deployment/jenkins -c bootstrap` and `-c jenkins`.
+
+| | |
+|---|---|
+| **Jenkins UI** | https://jenkins-jenkins.apps-crc.testing |
+| **Job** | https://jenkins-jenkins.apps-crc.testing/job/fastapi-ci/ |
+| **Login** | `admin` / `admin123` (placeholder in Secret `jenkins-secrets`; the bootstrap init script recreates the admin account from the Secret on every controller start, so update `openshift/jenkins/secret.yaml`, re-apply and restart the Deployment to rotate it) |
+| **Namespace** | `jenkins` |
+| **Pipeline** | `fastapi-ci` (Pipeline from SCM, `Jenkinsfile`, `main` branch; `pollSCM` every 5 minutes) |
+| **Storage** | PVC `jenkins-home` (3Gi) — plugins, `oc` CLI, jobs and build history |
+
+Trigger and wait for a build (this also applies the manifests first):
+
+```bash
+./scripts/openshift-jenkins.sh all
+```
+
+Individual actions: `apply`, `run` (trigger `fastapi-ci` over the Jenkins REST API with
+CSRF crumb + admin credentials), `wait [previous-build-number]`, `status`, `verify`. Env
+overrides: `OC`, `JENKINS_NAMESPACE`, `JENKINS_JOB` (default `fastapi-ci`),
+`OPENSHIFT_NAMESPACE`, `JENKINS_URL`, `JENKINS_ADMIN_USER`, `JENKINS_ADMIN_PASSWORD`,
+`JENKINS_WAIT_TIMEOUT` (default 1800s), `OPENSHIFT_SKIP_VERIFY=1`. Local CRC has no inbound
+webhook from GitHub, so the job polls the repository every 5 minutes or is triggered
+explicitly with `run`.
+
+The `fastapi-ci` job builds the `main` branch from GitHub
+(`https://github.com/linchen91/fastapi-postgres-ai.git`), so commit and push the `Jenkinsfile`
+plus `scripts/jenkins-ci.sh` (and update the deployment if needed) before triggering it; until
+then the job fails at **Checkout** because `Jenkinsfile` is absent on `main`.
+
+Like all binary builds on CRC, the **Build image** stage needs disk headroom (the build pod
+uses ~2 GiB temporarily while installing npm/pip dependencies). If the node hits
+`DiskPressure`, kubelet evicts the build pod (`Failed (BuildPodEvicted)`) and keeps the
+scheduling taint for up to 5 minutes even after space is freed. See item 4 in
+[OpenShift-specific notes / pitfalls](#openshift-specific-notes--pitfalls) for freeing
+space, wait for `DiskPressure=False`, then re-run `./scripts/openshift-jenkins.sh run`; the
+build stage already prunes builder pods before and after every build.
+
+The [Jenkinsfile](Jenkinsfile) runs on the built-in node (no Kubernetes plugin / agent pods,
+so it adds no pod memory requests on CRC) and calls [scripts/jenkins-ci.sh](scripts/jenkins-ci.sh):
+
+1. **Login to OpenShift** — `oc login` with the mounted ServiceAccount token; writes a
+   temporary kubeconfig at `/tmp/jenkins-ci-kubeconfig`.
+2. **Python tests** — streams the checkout into a Running `api` pod's `/tmp` via `oc exec`
+   and runs `pytest tests -q` using the image's runtime dependencies (installs only
+   `requirements-dev.txt` / pytest into `/tmp/pytest-deps`, with `POSTGRES_HOST=localhost`
+   and `POSTGRES_PORT=5432` like the Tekton `python-test` task).
+3. **Build image** — `scripts/openshift-deploy.sh build` (binary Docker build to
+   ImageStream `api:latest`, waits for `Complete` and prunes builder pods).
+4. **Deploy** — `scripts/openshift-deploy.sh rollout`, then `scripts/grpc_smoke.py` inside
+   the new `api` pod.
+5. **Verify** — `scripts/openshift-deploy.sh verify` (full live Route smoke test).
+
+To change the Jenkins admin password: edit `JENKINS_ADMIN_PASSWORD` in
+`openshift/jenkins/secret.yaml`, re-apply the stack (`./scripts/openshift-jenkins.sh apply`) and
+restart the Deployment (`oc rollout restart deployment/jenkins -n jenkins`); the init script
+recreates the admin user from the Secret on startup (changes made in the UI or a live Secret
+patch are overwritten/ignored on the next apply/restart). To change the repo/branch Jenkins builds, edit `JENKINS_GIT_URL` /
+`JENKINS_GIT_BRANCH` env vars on the Deployment (or edit the job in the UI). For a cluster
+with a different apps domain, update `JENKINS_EXTERNAL_URL` on the Deployment and the
+Route host is assigned automatically.
+
+Teardown:
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC delete project jenkins
+$OC delete rolebinding jenkins-ci-admin -n fastapi-postgres
+```
+
+Deleting project `jenkins` removes the namespace, Deployment, Service, Route, Secret and
+PVC; the RoleBinding lives in `fastapi-postgres` and must be removed separately (or run
+`$OC delete -k openshift/jenkins/`).
+
 ## GitOps with Argo CD
 
 The community Argo CD operator and a minimal Argo CD instance are in
@@ -209,7 +321,21 @@ recreates `downloads`, which refills the emptyDir and can trigger `DiskPressure`
 While the operator is down, delete any stale downloads pod (`$OC delete pod -n openshift-console -l
 app=downloads --ignore-not-found`). For extra build headroom, prune unused images with
 `crictl rmi --prune` inside the CRC VM and delete rotated `/var/log/kube-apiserver/audit-*.log`
-files (this does not affect the active `audit.log`). Completed builder pods keep several GiB of
+files (this does not affect the active `audit.log`). Typical cleanup after a pressure episode
+(run inside the CRC VM via `ssh -i ~/.crc/machines/crc/id_ed25519 -p 2222 core@127.0.0.1`):
+
+```bash
+sudo crictl --timeout 120s rmi --prune
+sudo journalctl --vacuum-size=40M
+sudo find /var/log -name '*.log.*' -o -name '*.gz' | xargs -r sudo rm -f
+# Also prune old API images from the internal registry if needed:
+OC=~/.crc/bin/oc/oc
+$OC adm prune images --keep-younger-than=1h --keep-tag-revisions=1 \
+  --registry-url=default-route-openshift-image-registry.apps-crc.testing --force-insecure --confirm
+```
+
+If headroom is still tight, temporarily scale non-essential monitoring replicas to 0 and
+scale them back to 1 after the build (their images will be re-pulled on restart). Completed builder pods keep several GiB of
 npm/pip cache layers each; the deploy script and the `image-build` Task delete builder pods
 (`<build>-build`, resolved from `buildconfig=api`) before and after every build to prevent a second
 build from triggering `DiskPressure` again. After freeing space, kubelet's
@@ -217,6 +343,20 @@ build from triggering `DiskPressure` again. After freeing space, kubelet's
 even though `df` already shows free space — wait for it to clear before rebuilding. The `image-build`
 Task also waits for the Build object to reach a final phase after `oc start-build --follow` (the
 command can return while the phase is still `Running`).
+
+Evicted pods are not garbage-collected on a small single-node cluster; they stay behind as
+`Failed`/`Completed` objects (`argocd-repo-server` accumulates many across `DiskPressure` events).
+Delete them after a pressure episode to reclaim etcd/API objects and keep `oc get pods` readable:
+
+```bash
+OC=~/.crc/bin/oc/oc
+$OC delete pod --all-namespaces --field-selector=status.phase=Failed
+$OC delete pod -n argocd --field-selector=status.phase=Succeeded
+```
+
+Every Argo CD component in [openshift/argocd/argocd.yaml](openshift/argocd/argocd.yaml) sets
+ephemeral-storage requests/limits (repo-server `1Gi`, server/controller `512Mi`, redis `256Mi`) so a
+runaway `repo-server` `/tmp` cache cannot fill the node disk and trigger another eviction cascade.
 
 Do not set Console's `managementState` to `Unmanaged` instead: that makes `crc start` fail with
 `console` and `image-registry` reported as unavailable and stops `openshift-console/console-config`

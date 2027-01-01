@@ -1,0 +1,20 @@
+# Edge TLS termination with HTTP -> HTTPS redirect, same pattern as the API,
+# Grafana and Nagios Routes. CRC's router serves a self-signed certificate.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: jenkins
+  namespace: jenkins
+  labels:
+    app: jenkins
+spec:
+  to:
+    kind: Service
+    name: jenkins
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None

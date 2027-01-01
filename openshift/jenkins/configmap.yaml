@@ -1,0 +1,85 @@
+# Bootstraps Jenkins without the setup wizard:
+#   - plugins.txt: minimal plugin set (Pipeline declarative/scripted + Git SCM)
+#   - init.groovy: creates the local admin user, enables full-control security,
+#     and defines the `fastapi-ci` Pipeline job from this repository's
+#     Jenkinsfile. Runs on every controller start and is idempotent.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jenkins-config
+  namespace: jenkins
+  labels:
+    app: jenkins
+data:
+  plugins.txt: |
+    workflow-aggregator
+    git
+  init.groovy: |
+    import hudson.model.Node
+    import hudson.plugins.git.BranchSpec
+    import hudson.plugins.git.GitSCM
+    import hudson.security.FullControlOnceLoggedInAuthorizationStrategy
+    import hudson.security.HudsonPrivateSecurityRealm
+    import jenkins.model.Jenkins
+    import jenkins.model.JenkinsLocationConfiguration
+    import org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition
+    import org.jenkinsci.plugins.workflow.job.WorkflowJob
+
+    def env = System.getenv()
+    def instance = Jenkins.get()
+
+    // Local admin account + "logged-in users can do anything" authorization.
+    // The password is kept in sync with Secret jenkins-secrets on every start
+    // (delete the existing `admin_*` user directory before recreating it).
+    def adminUser = env['JENKINS_ADMIN_USER'] ?: 'admin'
+    def adminPassword = env['JENKINS_ADMIN_PASSWORD'] ?: 'admin123'
+    def usersDir = new File(instance.getRootDir(), 'users')
+    if (usersDir.isDirectory()) {
+      usersDir.listFiles()?.each { f ->
+        if (f.isDirectory() && f.name.startsWith(adminUser + '_')) {
+          f.deleteDir()
+        }
+      }
+    }
+    def realm = new HudsonPrivateSecurityRealm(false)
+    realm.createAccount(adminUser, adminPassword)
+    instance.setSecurityRealm(realm)
+    println "jenkins-bootstrap: configured admin user ${adminUser}"
+    def auth = new FullControlOnceLoggedInAuthorizationStrategy()
+    auth.setAllowAnonymousRead(false)
+    instance.setAuthorizationStrategy(auth)
+    instance.setNumExecutors(2)
+    instance.setMode(Node.Mode.NORMAL)
+    instance.save()
+
+    // Public Jenkins URL for links; matches the Route created by route.yaml.
+    def externalUrl = env['JENKINS_EXTERNAL_URL']
+    if (externalUrl) {
+      try {
+        def location = JenkinsLocationConfiguration.get()
+        location.setUrl(externalUrl)
+        location.save()
+      } catch (Throwable t) {
+        println "jenkins-bootstrap: could not set Jenkins URL: ${t}"
+      }
+    }
+
+    // Pipeline job pointing at the repository's Jenkinsfile.
+    def jobName = 'fastapi-ci'
+    def job = instance.getItemByFullName(jobName, WorkflowJob)
+    if (job == null) {
+      job = instance.createProject(WorkflowJob, jobName)
+    }
+    def repoUrl = env['JENKINS_GIT_URL'] ?: 'https://github.com/linchen91/fastapi-postgres-ai.git'
+    def branch = env['JENKINS_GIT_BRANCH'] ?: '*/main'
+    def scm = new GitSCM(
+      GitSCM.createRepoList(repoUrl, null),
+      [new BranchSpec(branch)],
+      null,
+      null,
+      []
+    )
+    job.setDescription('FastAPI CI/CD: checkout -> pytest -> OpenShift image build -> rollout -> smoke verify')
+    job.setDefinition(new CpsScmFlowDefinition(scm, 'Jenkinsfile'))
+    job.save()
+    println "jenkins-bootstrap: job ${jobName} ready (${repoUrl} ${branch})"

@@ -1,0 +1,18 @@
+# Namespace-admin in the application project: enough for `oc start-build api`,
+# pod exec for tests/smoke checks, `oc rollout restart` and reading Routes.
+# No cluster-admin rights are needed or granted.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: jenkins-ci-admin
+  namespace: fastapi-postgres
+  labels:
+    app: jenkins
+subjects:
+  - kind: ServiceAccount
+    name: jenkins
+    namespace: jenkins
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: admin
